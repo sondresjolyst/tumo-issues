@@ -209,6 +209,9 @@ export async function startFakeGitHub(options: { clientSecret: string; appOrigin
     const refreshTokens = new Map<string, FakeUser>();
     const installationTokens = new Set<string>();
     const writes: RecordedWrite[] = [];
+    // The status the next write to an issue answers with, keyed by repo and number, set by the test run.
+    const failNext = new Map<string, number>();
+    const issueKey = (repo: string, number: number) => `${repo}#${number}`;
     const unhandled: string[] = [];
     let base = '';
 
@@ -275,10 +278,26 @@ export async function startFakeGitHub(options: { clientSecret: string; appOrigin
             issues.push(added);
             return send(res, 201, { issue: issueJson(added), repository: repoJsonByName(added.repo) });
         }
+        if (path === '/__e2e/fail' && method === 'POST') {
+            const wanted = JSON.parse(body) as { repo: string; number: number; status: number };
+            failNext.set(issueKey(wanted.repo, wanted.number), wanted.status);
+            return send(res, 200, {});
+        }
+        if (path === '/__e2e/fail' && method === 'DELETE') {
+            failNext.clear();
+            return send(res, 200, {});
+        }
         if (path === '/__e2e/issue-shape' && method === 'POST') {
-            const wanted = JSON.parse(body) as { repo: string; number: number };
+            // With a state, the issue is closed or reopened on the fake first, as on GitHub before its delivery.
+            const wanted = JSON.parse(body) as { repo: string; number: number; state?: 'open' | 'closed' };
             const found = issues.find((i) => i.repo === wanted.repo && i.number === wanted.number);
             if (!found) return send(res, 404, { message: 'No such issue in the fake' });
+            if (wanted.state) {
+                const now = new Date().toISOString();
+                found.state = wanted.state;
+                found.closedAt = wanted.state === 'closed' ? now : null;
+                found.updatedAt = now;
+            }
             return send(res, 200, { issue: issueJson(found), repository: repoJsonByName(found.repo) });
         }
         if (path === '/__e2e/comments' && method === 'POST') {
@@ -366,11 +385,11 @@ export async function startFakeGitHub(options: { clientSecret: string; appOrigin
             return send(res, 200, { total_count: repos.length, repositories: repos.map(repoJson) });
         }
 
-        const repoRoute = /^\/repos\/([^/]+)\/([^/]+)\/(issues|labels)(?:\/(comments|\d+))?(?:\/(comments|labels))?$/.exec(path);
+        const repoRoute = /^\/repos\/([^/]+)\/([^/]+)\/(issues|labels)(?:\/(comments|\d+))?(?:\/(comments|labels))?(?:\/([^/]+))?$/.exec(path);
         const repo = repoRoute && repoRoute[1] === owner.login ? repos.find((r) => r.name === repoRoute[2]) : undefined;
         if (repoRoute && repo) {
             if (!installation && !actor) return send(res, 401, { message: 'Bad credentials' });
-            const [, , , kind, second, third] = repoRoute;
+            const [, , , kind, second, third, labelName] = repoRoute;
             if (kind === 'labels' && !second && method === 'GET') return send(res, 200, labels[repo.name] ?? []);
             if (kind === 'issues' && !second && method === 'GET') {
                 return send(res, 200, page(issues.filter((i) => i.repo === repo.name), url.searchParams).map(issueJson));
@@ -383,6 +402,11 @@ export async function startFakeGitHub(options: { clientSecret: string; appOrigin
             if (target && method !== 'GET') {
                 // Writes act as a person, so an installation token is refused here.
                 if (!actor) return send(res, 403, { message: 'Resource not accessible by integration' });
+                const failure = failNext.get(issueKey(repo.name, target.number));
+                if (failure !== undefined) {
+                    failNext.delete(issueKey(repo.name, target.number));
+                    return send(res, failure, { message: `The fake answered ${failure} on purpose` });
+                }
                 const parsed = JSON.parse(body || '{}') as { body?: string; state?: string; labels?: string[] };
                 writes.push({ method, path, body: parsed, login: actor.login });
                 const now = new Date().toISOString();
@@ -397,6 +421,18 @@ export async function startFakeGitHub(options: { clientSecret: string; appOrigin
                     target.closedAt = target.state === 'closed' ? now : null;
                     target.updatedAt = now;
                     return send(res, 200, issueJson(target));
+                }
+                if (third === 'labels' && !labelName && method === 'POST') {
+                    target.labels = [...new Set([...target.labels, ...(parsed.labels ?? [])])];
+                    target.updatedAt = now;
+                    return send(res, 200, labelsOf(repo.name, target.labels));
+                }
+                if (third === 'labels' && labelName && method === 'DELETE') {
+                    const name = decodeURIComponent(labelName);
+                    if (!target.labels.includes(name)) return send(res, 404, { message: 'Label does not exist' });
+                    target.labels = target.labels.filter((l) => l !== name);
+                    target.updatedAt = now;
+                    return send(res, 200, labelsOf(repo.name, target.labels));
                 }
                 if (third === 'labels' && method === 'PUT') {
                     target.labels = parsed.labels ?? [];

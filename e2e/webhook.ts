@@ -60,6 +60,30 @@ export async function editIssue(repo: string, number: number): Promise<void> {
     if (status !== 200) throw new Error(`The API answered ${status} to the issues webhook.`);
 }
 
+/** Closes or reopens an issue on the fake GitHub and delivers its issues.closed or issues.reopened webhook. */
+export async function setIssueState(repo: string, number: number, state: 'open' | 'closed'): Promise<void> {
+    const shaped = await control<{ issue: unknown; repository: unknown }>('/__e2e/issue-shape', { repo, number, state });
+    const status = await deliver('issues', {
+        action: state === 'closed' ? 'closed' : 'reopened',
+        issue: shaped.issue,
+        repository: shaped.repository,
+        sender: sender(owner),
+        installation: { id: installationId, account: { id: owner.id } },
+    });
+    if (status !== 200) throw new Error(`The API answered ${status} to the issues webhook.`);
+}
+
+/** Makes the fake GitHub answer the next write to one issue with this status. */
+export async function failNextWrite(repo: string, number: number, status: number): Promise<void> {
+    await control('/__e2e/fail', { repo, number, status });
+}
+
+/** Drops every write failure still waiting. */
+export async function clearWriteFailures(): Promise<void> {
+    const response = await fetch(`${env('E2E_FAKE_GITHUB_URL')}/__e2e/fail`, { method: 'DELETE' });
+    if (!response.ok) throw new Error(`The fake GitHub answered ${response.status} to /__e2e/fail.`);
+}
+
 /** A new comment on GitHub and its issue_comment.created delivery. */
 export async function addComment(comment: FakeComment): Promise<void> {
     const shaped = await control<{ comment: unknown; issue: unknown; repository: unknown }>('/__e2e/comments', comment);
