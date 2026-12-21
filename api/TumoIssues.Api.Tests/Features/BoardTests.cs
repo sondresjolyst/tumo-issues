@@ -114,13 +114,31 @@ public sealed class BoardTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         static long[] Ids(BoardDto board) => board.Columns[0].Cards.Select(c => c.IssueId).ToArray();
 
         Assert.Equal([offline.Id, customer.Id, plain.Id, underscore.Id], Ids(await BoardAsync($"?repoIds={RepoA.Id}")));
-        Assert.Equal([offline.Id, customer.Id, otherRepo.Id], Ids(await BoardAsync("?labels=bug,customer")));
+        Assert.Equal([offline.Id, customer.Id, otherRepo.Id], Ids(await BoardAsync("?labels=bug&labels=customer")));
         Assert.Equal([offline.Id, underscore.Id], Ids(await BoardAsync("?q=offline")));
         Assert.Equal([underscore.Id], Ids(await BoardAsync("?q=e_m")));
         Assert.Equal([plain.Id], Ids(await BoardAsync("?q=%23212")));
         var filtered = await BoardAsync($"?repoIds={RepoA.Id}&labels=bug");
         Assert.Equal([offline.Id], Ids(filtered));
         Assert.Equal((1, 1), (filtered.OpenCount, filtered.RepoCount));
+    }
+
+    [Fact]
+    public async Task Label_with_a_comma_filters_as_one_label()
+    {
+        var both = ReadSeed.Issue(RepoA, 1, edit: i => i.Labels = [new IssueLabel { Name = "needs info, urgent", Color = "d73a4a" }]);
+        var urgent = ReadSeed.Issue(RepoA, 2, edit: i => i.Labels = [new IssueLabel { Name = "urgent", Color = "d73a4a" }]);
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.Add(RepoA);
+            db.Issues.AddRange(both, urgent);
+            db.PlanItems.AddRange(Plan(both, Inbox, "c"), Plan(urgent, Inbox, "k"));
+        });
+
+        // The app encodes the comma once per value, as the query string carries it.
+        var board = await BoardAsync($"?labels={Uri.EscapeDataString("needs info, urgent")}");
+
+        Assert.Equal([both.Id], board.Columns[0].Cards.Select(c => c.IssueId));
     }
 
     [Fact]
@@ -143,11 +161,11 @@ public sealed class BoardTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
     public async Task Too_many_repos_or_labels_are_refused()
     {
         using var client = await factory.SignedInClientAsync();
-        var repoIds = string.Join(',', Enumerable.Range(1, 51));
-        var labels = string.Join(',', Enumerable.Range(1, 51).Select(n => $"l{n}"));
+        var repoIds = string.Join('&', Enumerable.Range(1, 51).Select(n => $"repoIds={n}"));
+        var labels = string.Join('&', Enumerable.Range(1, 51).Select(n => $"labels=l{n}"));
 
-        var tooManyRepos = await client.GetAsync($"/api/board?repoIds={repoIds}", Ct);
-        var tooManyLabels = await client.GetAsync($"/api/board?labels={labels}", Ct);
+        var tooManyRepos = await client.GetAsync($"/api/board?{repoIds}", Ct);
+        var tooManyLabels = await client.GetAsync($"/api/board?{labels}", Ct);
         var notAnId = await client.GetAsync("/api/board?repoIds=abc", Ct);
 
         Assert.Equal(HttpStatusCode.BadRequest, tooManyRepos.StatusCode);
@@ -215,6 +233,28 @@ public sealed class BoardTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal([above.Id, unplanned.Id, below.Id], (await PlansAsync(Next)).Select(p => p.IssueId));
+    }
+
+    [Fact]
+    public async Task Move_on_a_filtered_board_lands_between_the_visible_cards()
+    {
+        // The filter hides the middle card, so the owner drops between the two cards around it.
+        var above = ReadSeed.Issue(RepoA, 1);
+        var hidden = ReadSeed.Issue(RepoB, 2);
+        var below = ReadSeed.Issue(RepoA, 3);
+        var moving = ReadSeed.Issue(RepoA, 4);
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.AddRange(RepoA, RepoB);
+            db.Issues.AddRange(above, hidden, below, moving);
+            db.PlanItems.AddRange(Plan(above, Next, "c"), Plan(hidden, Next, "g"), Plan(below, Next, "k"), Plan(moving, Inbox, "V"));
+        });
+
+        var response = await MoveAsync(moving.Id, Next, above.Id, below.Id);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var order = (await PlansAsync(Next)).Select(p => p.IssueId).ToArray();
+        Assert.True(Array.IndexOf(order, above.Id) < Array.IndexOf(order, moving.Id) && Array.IndexOf(order, moving.Id) < Array.IndexOf(order, below.Id));
     }
 
     [Fact]

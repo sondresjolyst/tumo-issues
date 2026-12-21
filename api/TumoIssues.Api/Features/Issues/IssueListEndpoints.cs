@@ -7,7 +7,7 @@ using TumoIssues.Api.Models;
 namespace TumoIssues.Api.Features.Issues;
 
 /// <summary>The list page filters. <see cref="State"/> is open, closed or all and defaults to open.</summary>
-public sealed record IssueListQuery(string? RepoIds, string? Labels, string? Q, bool? HideBots, string? State, int? Page)
+public sealed record IssueListQuery(string[]? RepoIds, string[]? Labels, string? Q, bool? HideBots, string? State, int? Page)
 {
     public IssueFilterQuery ToFilter() => new(RepoIds, Labels, Q, HideBots);
 }

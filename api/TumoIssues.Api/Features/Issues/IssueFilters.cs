@@ -6,10 +6,11 @@ using TumoIssues.Api.Models;
 namespace TumoIssues.Api.Features.Issues;
 
 /// <summary>
-/// The owner's filters for a page of issues. <see cref="RepoIds"/> and <see cref="Labels"/> are comma-separated.
-/// <see cref="Q"/> searches the title, or the number when it is <c>#123</c> or digits.
+/// The owner's filters for a page of issues. <see cref="RepoIds"/> and <see cref="Labels"/> repeat their query key,
+/// one value each, so a label name may hold a comma. <see cref="Q"/> searches the title, or the number when it is
+/// <c>#123</c> or digits.
 /// </summary>
-public sealed record IssueFilterQuery(string? RepoIds, string? Labels, string? Q, bool? HideBots);
+public sealed record IssueFilterQuery(string[]? RepoIds, string[]? Labels, string? Q, bool? HideBots);
 
 public sealed class IssueFilterQueryValidator : AbstractValidator<IssueFilterQuery>
 {
@@ -24,14 +25,14 @@ public sealed class IssueFilterQueryValidator : AbstractValidator<IssueFilterQue
 /// <summary>The rules for the filter fields, shared by every query that carries them.</summary>
 public static class IssueFilterRules
 {
-    public static IRuleBuilderOptions<T, string?> ValidRepoIds<T>(this IRuleBuilder<T, string?> rule) => rule
-        .Must(ids => IssueFilters.Split(ids).All(id => long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out _)))
+    public static IRuleBuilderOptions<T, string[]?> ValidRepoIds<T>(this IRuleBuilder<T, string[]?> rule) => rule
+        .Must(ids => IssueFilters.Values(ids).All(id => long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out _)))
         .WithMessage("Repository IDs must be numbers.")
-        .Must(ids => IssueFilters.Split(ids).Length <= IssueFilters.MaxRepoIds)
+        .Must(ids => IssueFilters.Values(ids).Length <= IssueFilters.MaxRepoIds)
         .WithMessage($"At most {IssueFilters.MaxRepoIds} repositories.");
 
-    public static IRuleBuilderOptions<T, string?> ValidLabels<T>(this IRuleBuilder<T, string?> rule) => rule
-        .Must(labels => IssueFilters.Split(labels).Length <= IssueFilters.MaxLabels)
+    public static IRuleBuilderOptions<T, string[]?> ValidLabels<T>(this IRuleBuilder<T, string[]?> rule) => rule
+        .Must(labels => IssueFilters.Values(labels).Length <= IssueFilters.MaxLabels)
         .WithMessage($"At most {IssueFilters.MaxLabels} labels.");
 
     public static IRuleBuilderOptions<T, string?> ValidSearch<T>(this IRuleBuilder<T, string?> rule) => rule
@@ -45,16 +46,17 @@ public static class IssueFilters
     public const int MaxLabels = 50;
     public const int MaxSearchLength = 200;
 
-    public static string[] Split(string? list) =>
-        list?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+    /// <summary>The trimmed values of a repeated query key, without empty ones.</summary>
+    public static string[] Values(string[]? values) =>
+        values?.Select(v => v.Trim()).Where(v => v.Length > 0).ToArray() ?? [];
 
     public static IQueryable<Issue> Apply(IQueryable<Issue> issues, IssueFilterQuery query)
     {
-        var repoIds = Split(query.RepoIds).Select(id => long.Parse(id, CultureInfo.InvariantCulture)).ToArray();
+        var repoIds = Values(query.RepoIds).Select(id => long.Parse(id, CultureInfo.InvariantCulture)).ToArray();
         if (repoIds.Length > 0)
             issues = issues.Where(i => repoIds.Contains(i.RepositoryId));
 
-        var labels = Split(query.Labels).Select(l => l.ToLowerInvariant()).Distinct().ToArray();
+        var labels = Values(query.Labels).Select(l => l.ToLowerInvariant()).Distinct().ToArray();
         if (labels.Length > 0)
             issues = issues.Where(i => i.Labels.Any(l => labels.Contains(l.Name.ToLower())));
 
