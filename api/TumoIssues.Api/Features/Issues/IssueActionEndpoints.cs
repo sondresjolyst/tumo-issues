@@ -119,7 +119,7 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         {
             comment = await github.CommentAsync(target.FullName, target.Number, request.Body, ct);
         }
-        catch (Exception ex) when (ToResult(ex) is { } result)
+        catch (Exception ex) when (GitHubErrors.ToResult(ex) is { } result)
         {
             return result;
         }
@@ -154,7 +154,7 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         {
             issue = await github.SetStateAsync(target.FullName, target.Number, request.State, ct);
         }
-        catch (Exception ex) when (ToResult(ex) is { } result)
+        catch (Exception ex) when (GitHubErrors.ToResult(ex) is { } result)
         {
             return result;
         }
@@ -172,7 +172,7 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         {
             issue = await github.SetLabelsAsync(target.FullName, target.Number, request.Labels, ct);
         }
-        catch (Exception ex) when (ToResult(ex) is { } result)
+        catch (Exception ex) when (GitHubErrors.ToResult(ex) is { } result)
         {
             return result;
         }
@@ -209,17 +209,6 @@ public sealed partial class IssueActionEndpoints : IEndpoint
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "GitHub took an owner action but the local write failed with {ExceptionType}")]
     private static partial void LogLocalWriteFailed(ILogger logger, string exceptionType);
-
-    /// <summary>The answer for a failure of the GitHub call, or null for any other exception.</summary>
-    private static IResult? ToResult(Exception ex) => ex switch
-    {
-        GitHubSignInNeededException => Results.Json(new { code = "githubSignInNeeded" }, statusCode: StatusCodes.Status409Conflict),
-        GitHubUnavailableException => Results.Json(new { code = "githubUnavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable),
-        GitHubNotFoundException => Results.NotFound(),
-        GitHubForbiddenException => Results.Json(new { code = "githubForbidden" }, statusCode: StatusCodes.Status403Forbidden),
-        GitHubRejectedException => Results.Json(new { code = "githubRejected" }, statusCode: StatusCodes.Status422UnprocessableEntity),
-        _ => null,
-    };
 
     private sealed record Target(long RepositoryId, string FullName, int Number);
 }

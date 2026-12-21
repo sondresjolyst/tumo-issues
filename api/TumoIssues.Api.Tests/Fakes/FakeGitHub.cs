@@ -54,6 +54,33 @@ public sealed partial class FakeGitHub : HttpMessageHandler
         MapDefault(HttpMethod.Get, "/repos/{owner}/{repo}/issues", r => Served(r, Page(r, SinceFilter(ForRepo(Issues, r), r, i => i.UpdatedAt), items => items)));
         MapDefault(HttpMethod.Get, "/repos/{owner}/{repo}/issues/comments", r => Served(r, Page(r, SinceFilter(ForRepo(Comments, r), r, c => c.UpdatedAt), items => items)));
         MapDefault(HttpMethod.Get, "/repos/{owner}/{repo}/labels", r => Page(r, ForRepo(Labels, r), items => items));
+        MapDefault(HttpMethod.Post, "/repos/{owner}/{repo}/issues/{number}/labels", r => ChangeLabels(r, (labels, name) =>
+            labels.Any(l => l.Name == name) ? labels : [.. labels, new GhLabel(name, "ededed")]));
+        MapDefault(HttpMethod.Delete, "/repos/{owner}/{repo}/issues/{number}/labels/{name}", r => ChangeLabels(r, (labels, name) =>
+            labels.Any(l => l.Name == name) ? [.. labels.Where(l => l.Name != name)] : null));
+    }
+
+    /// <summary>
+    /// Adds or removes a label on an issue in <see cref="Issues"/> and answers with its labels, like GitHub. The name
+    /// comes from the POST body or the last path segment. A missing issue, or a change that returns null, gets 404.
+    /// </summary>
+    private HttpResponseMessage ChangeLabels(RecordedRequest request, Func<IReadOnlyList<GhLabel>, string, IReadOnlyList<GhLabel>?> change)
+    {
+        var segments = request.Path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var number = int.Parse(segments[4], System.Globalization.CultureInfo.InvariantCulture);
+        var name = request.Method == HttpMethod.Delete
+            ? Uri.UnescapeDataString(segments[6])
+            : JsonElement.Parse(request.Body).GetProperty("labels")[0].GetString()!;
+        var issues = ForRepo(Issues, request);
+        lock (issues)
+        {
+            var index = issues.FindIndex(i => i.Number == number);
+            var labels = index < 0 ? null : change(issues[index].Labels, name);
+            if (labels is null)
+                return Json(new { message = "Not Found" }, HttpStatusCode.NotFound);
+            issues[index] = issues[index] with { Labels = labels };
+            return Json(labels);
+        }
     }
 
     /// <summary>The installations <c>/app/installations</c> lists.</summary>

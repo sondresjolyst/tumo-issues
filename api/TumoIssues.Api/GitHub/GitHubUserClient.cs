@@ -23,6 +23,12 @@ public interface IGitHubUserClient
 
     /// <summary>Replaces the labels of the issue and returns the issue as GitHub now has it.</summary>
     Task<GhIssue> SetLabelsAsync(string fullName, int number, IReadOnlyList<string> labels, CancellationToken ct);
+
+    /// <summary>Adds one label to the issue and returns the issue's labels as GitHub now has them.</summary>
+    Task<IReadOnlyList<GhLabel>> AddLabelAsync(string fullName, int number, string label, CancellationToken ct);
+
+    /// <summary>Removes one label from the issue and returns the labels left, or null when the label was not on the issue.</summary>
+    Task<IReadOnlyList<GhLabel>?> RemoveLabelAsync(string fullName, int number, string label, CancellationToken ct);
 }
 
 /// <summary>The app user whose GitHub token a write uses. A request reads it from its claims, a background job sets its own.</summary>
@@ -69,6 +75,22 @@ public sealed class GitHubUserClient(HttpClient http, IGitHubUserTokens tokens, 
         // are already set on GitHub and the webhook brings the issue up to date.
         await SendAsync<JsonElement>(HttpMethod.Put, $"repos/{fullName}/issues/{number}/labels", new { labels }, ct);
         return await SendAsync<GhIssue>(HttpMethod.Get, $"repos/{fullName}/issues/{number}", null, ct);
+    }
+
+    public async Task<IReadOnlyList<GhLabel>> AddLabelAsync(string fullName, int number, string label, CancellationToken ct) =>
+        await SendAsync<List<GhLabel>>(HttpMethod.Post, $"repos/{fullName}/issues/{number}/labels", new { labels = new[] { label } }, ct);
+
+    public async Task<IReadOnlyList<GhLabel>?> RemoveLabelAsync(string fullName, int number, string label, CancellationToken ct)
+    {
+        try
+        {
+            return await SendAsync<List<GhLabel>>(HttpMethod.Delete, $"repos/{fullName}/issues/{number}/labels/{Uri.EscapeDataString(label)}", null, ct);
+        }
+        catch (GitHubNotFoundException)
+        {
+            // GitHub answers 404 when the label is not on the issue.
+            return null;
+        }
     }
 
     private async Task<Exception> ErrorForAsync(HttpResponseMessage response, CancellationToken ct)

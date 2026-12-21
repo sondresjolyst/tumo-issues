@@ -112,6 +112,19 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
         await db.SaveChangesAsync(ct);
     }
 
+    /// <summary>
+    /// Stores the labels GitHub answered after the owner added or removed one. The answer has no update time, so the
+    /// issue keeps its own and the webhook that follows brings the rest. An issue that is no longer stored is skipped.
+    /// </summary>
+    public async Task ReplaceLabelsAsync(long issueId, IReadOnlyList<GhLabel> labels, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(labels);
+        if (await db.Issues.FindAsync([issueId], ct) is not { } stored)
+            return;
+        stored.Labels = labels.Select(l => new IssueLabel { Name = l.Name, Color = l.Color }).ToList();
+        await db.SaveChangesAsync(ct);
+    }
+
     public async Task UpsertCommentAsync(GhComment comment, long issueId, bool createInbox, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(comment);
