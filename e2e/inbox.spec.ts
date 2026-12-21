@@ -11,6 +11,12 @@ test('webhooks fill the inbox, and its filters and triage work', async ({ page }
     await expect(page.getByRole('heading', { name: 'Inbox', level: 1 })).toBeVisible();
     await expect(page.getByText('No issues or comments match.')).toBeVisible();
 
+    // On a wide screen the sidebar runs the full height of the window, even when the page has little content.
+    const viewport = page.viewportSize()!;
+    const sidebarBox = await page.getByRole('navigation', { name: 'Main' }).boundingBox();
+    expect(sidebarBox?.y).toBe(0);
+    expect(sidebarBox?.height).toBe(viewport.height);
+
     const now = new Date().toISOString();
     await openIssue({
         id: 9105, repo: 'alpha', number: 5, title: 'Cannot save my settings', body: 'The save button spins forever.', state: 'open',

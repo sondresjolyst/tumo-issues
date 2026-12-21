@@ -45,7 +45,7 @@ export function Sidebar({ untriagedCount, login, monitorUrl, onSignOut }: Sideba
     return (
         <nav
             aria-label="Main"
-            className="box-border flex max-w-full flex-[1_1_220px] flex-col gap-6 border-b border-gray-200 min-[780px]:border-b-0 min-[780px]:border-r bg-white px-4 py-6"
+            className="box-border flex max-w-full flex-[1_1_220px] flex-col gap-6 border-b border-gray-200 min-[780px]:border-b-0 min-[780px]:border-r bg-white px-4 py-6 min-[780px]:sticky min-[780px]:top-0 min-[780px]:h-screen min-[780px]:self-start min-[780px]:overflow-y-auto"
         >
             <div className="px-2 text-lg font-bold">Tumo Issues</div>
             <div className="flex flex-col gap-1">
@@ -72,17 +72,23 @@ export function Sidebar({ untriagedCount, login, monitorUrl, onSignOut }: Sideba
                     </a>
                 </div>
             )}
-            <div className="mt-auto flex items-center justify-between gap-2 px-2 text-sm text-gray-700">
-                <div className="flex min-w-0 items-center gap-2.5">
+            <div className="mt-auto flex flex-col gap-1 pl-2 text-sm text-gray-700">
+                <div className="flex min-w-0 items-center gap-2">
                     <div
                         aria-hidden="true"
                         className="flex size-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[13px] font-semibold text-blue-900"
                     >
                         {login.slice(0, 2).toUpperCase()}
                     </div>
-                    <span className="truncate">{login}</span>
+                    <span className="truncate" title={login}>
+                        {login}
+                    </span>
                 </div>
-                <button type="button" onClick={onSignOut} className="rounded-lg px-2 py-1 text-sm text-blue-700 hover:bg-blue-50">
+                <button
+                    type="button"
+                    onClick={onSignOut}
+                    className="-ml-2 self-start rounded-lg px-2 py-1 text-sm whitespace-nowrap text-blue-700 hover:bg-blue-50"
+                >
                     Sign out
                 </button>
             </div>
