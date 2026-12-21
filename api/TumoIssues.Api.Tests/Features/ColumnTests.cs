@@ -19,11 +19,11 @@ public sealed class ColumnTests(ApiFactory factory) : IClassFixture<ApiFactory>,
     public async ValueTask InitializeAsync()
     {
         await _seed.ResetAsync();
-        // Other tests of this class add and delete columns, so every test starts from the four seeded ones.
+        // Other tests of this class add, rename and delete columns, so every test starts from the four seeded ones.
         await _seed.WithDbAsync(async db =>
         {
             await db.Database.ExecuteSqlRawAsync(
-                "DELETE FROM \"BoardColumns\" WHERE \"Id\" > 4; UPDATE \"BoardColumns\" SET \"Position\" = \"Id\" - 1, \"Name\" = CASE \"Id\" WHEN 1 THEN 'Inbox' WHEN 2 THEN 'Next' WHEN 3 THEN 'Doing' ELSE 'Done' END",
+                "DELETE FROM \"BoardColumns\"; INSERT INTO \"BoardColumns\" (\"Id\", \"Name\", \"Position\", \"Role\") VALUES (1, 'Inbox', 0, 'Inbox'), (2, 'Next', 1, 'None'), (3, 'Doing', 2, 'None'), (4, 'Done', 3, 'Done')",
                 Ct);
             return 0;
         });
