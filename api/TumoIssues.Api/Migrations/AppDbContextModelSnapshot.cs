@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261221171717_BoardColumns";
+    public override string LastMigrationId => "20261221173744_HiddenBots";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -306,6 +306,23 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("IssueId", "CreatedAt");
 
                 b.ToTable("Comments");
+            });
+
+        modelBuilder.Entity("TumoIssues.Api.Models.HiddenBot", b =>
+            {
+                b.Property<long>("ActorId")
+                    .HasColumnType("bigint");
+
+                b.Property<DateTimeOffset>("HiddenAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Login")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("ActorId");
+
+                b.ToTable("HiddenBots");
             });
 
         modelBuilder.Entity("TumoIssues.Api.Models.InboxEntry", b =>

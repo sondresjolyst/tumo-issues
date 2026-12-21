@@ -41,8 +41,7 @@ public sealed class RepoEndpoints : IEndpoint
             .Select(r => new { r.Id, r.Name, r.Private })
             .ToListAsync(ct);
 
-        var listed = db.Repositories.Where(r => r.RemovedAt == null && !r.Archived && r.HasIssues).Select(r => r.Id);
-        var countable = db.Issues.Where(i => !i.IsPullRequest && i.DeletedAt == null && listed.Contains(i.RepositoryId));
+        var countable = Visibility.ListedIssues(db);
         var open = await countable
             .Where(i => i.State == IssueState.Open)
             .GroupBy(i => i.RepositoryId)
@@ -63,9 +62,12 @@ public sealed class RepoEndpoints : IEndpoint
                 Number = g.OrderBy(i => i.CreatedAt).ThenBy(i => i.Number).Select(i => i.Number).First(),
             })
             .ToDictionaryAsync(x => x.RepositoryId, x => x.Number, ct);
+        // The inbox leaves out the entries of hidden bots, not the issues they wrote, so the counts do the same.
+        var inboxIssues = db.Issues.Where(i => !i.IsPullRequest && i.DeletedAt == null
+            && db.Repositories.Any(r => r.Id == i.RepositoryId && r.RemovedAt == null && !r.Archived && r.HasIssues));
         var untriaged = await (
-            from e in db.InboxEntries
-            join i in countable on e.IssueId equals i.Id
+            from e in db.InboxEntries.WithoutHiddenBots(db)
+            join i in inboxIssues on e.IssueId equals i.Id
             where e.TriagedAt == null
             group e by i.RepositoryId into g
             select new { RepositoryId = g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.RepositoryId, x => x.Count, ct);

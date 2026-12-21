@@ -19,6 +19,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<InboxEntry> InboxEntries => Set<InboxEntry>();
     public DbSet<PlanItem> PlanItems => Set<PlanItem>();
     public DbSet<BoardColumn> BoardColumns => Set<BoardColumn>();
+    public DbSet<HiddenBot> HiddenBots => Set<HiddenBot>();
     public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
     public DbSet<SyncState> SyncStates => Set<SyncState>();
 
@@ -90,6 +91,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             e.HasOne<BoardColumn>().WithMany().HasForeignKey(p => p.ColumnId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<BoardColumn>().WithMany().HasForeignKey(p => p.PreviousColumnId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(p => new { p.ColumnId, p.Rank });
+        });
+
+        builder.Entity<HiddenBot>(e =>
+        {
+            e.HasKey(b => b.ActorId);
+            e.Property(b => b.ActorId).ValueGeneratedNever();
         });
 
         builder.Entity<WebhookDelivery>(e =>

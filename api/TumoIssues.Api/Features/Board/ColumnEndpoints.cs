@@ -53,11 +53,9 @@ public sealed class ColumnEndpoints : IEndpoint
 
     private static async Task<BoardColumnDto[]> ListDtosAsync(AppDbContext db, CancellationToken ct)
     {
-        var listed = db.Repositories.Where(r => r.RemovedAt == null && !r.Archived && r.HasIssues).Select(r => r.Id);
         var counts = await (
             from p in db.PlanItems
-            join i in db.Issues on p.IssueId equals i.Id
-            where !i.IsPullRequest && i.DeletedAt == null && listed.Contains(i.RepositoryId)
+            join i in Visibility.ListedIssues(db) on p.IssueId equals i.Id
             group p by p.ColumnId into g
             select new { ColumnId = g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.ColumnId, x => x.Count, ct);
 

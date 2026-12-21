@@ -91,7 +91,7 @@ public sealed class InboxEndpoints : IEndpoint
 
         // Entries of issues that count: not a pull request, not deleted, in a repo that is still listed.
         var visible =
-            from e in db.InboxEntries
+            from e in db.InboxEntries.WithoutHiddenBots(db)
             join i in db.Issues on e.IssueId equals i.Id
             join r in db.Repositories on i.RepositoryId equals r.Id
             where !i.IsPullRequest && i.DeletedAt == null && r.RemovedAt == null && !r.Archived && r.HasIssues

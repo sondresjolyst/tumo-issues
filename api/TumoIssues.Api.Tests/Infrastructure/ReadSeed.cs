@@ -25,7 +25,7 @@ public sealed class ReadSeed(ApiFactory factory)
         factory.GitHub.Reset();
         factory.Clock.Now = null;
         await WithDbAsync(db => db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE \"Repositories\", \"Issues\", \"Comments\", \"InboxEntries\", \"PlanItems\", \"SyncStates\", \"WebhookDeliveries\" CASCADE",
+            "TRUNCATE \"HiddenBots\", \"Repositories\", \"Issues\", \"Comments\", \"InboxEntries\", \"PlanItems\", \"SyncStates\", \"WebhookDeliveries\" CASCADE",
             Ct));
     }
 
