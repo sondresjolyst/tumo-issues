@@ -1,0 +1,81 @@
+// Puts an issue or a comment into the fake GitHub and delivers the signed webhook GitHub would send for it.
+import { createHmac, randomUUID } from 'node:crypto';
+import { installationId, owner, type FakeComment, type FakeIssue, type FakeUser } from './fake-github';
+
+const env = (name: string) => {
+    const value = process.env[name];
+    if (!value) throw new Error(`${name} is not set. Run the suites through e2e/run.mjs.`);
+    return value;
+};
+
+/** Signs the body like GitHub, with the X-Hub-Signature-256 header, and posts it to the API. */
+export async function deliver(event: string, payload: unknown): Promise<number> {
+    const body = JSON.stringify(payload);
+    const signature = `sha256=${createHmac('sha256', env('E2E_WEBHOOK_SECRET')).update(body).digest('hex')}`;
+    const response = await fetch(`${env('E2E_API_URL')}/api/github/webhook`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': 'GitHub-Hookshot/e2e',
+            'X-GitHub-Event': event,
+            'X-GitHub-Delivery': randomUUID(),
+            'X-Hub-Signature-256': signature,
+        },
+        body,
+    });
+    return response.status;
+}
+
+async function control<T>(path: string, body: unknown): Promise<T> {
+    const response = await fetch(`${env('E2E_FAKE_GITHUB_URL')}${path}`, { method: 'POST', body: JSON.stringify(body) });
+    if (!response.ok) throw new Error(`The fake GitHub answered ${response.status} to ${path}.`);
+    return (await response.json()) as T;
+}
+
+const sender = (user: FakeUser) => ({ id: user.id, login: user.login, type: user.type });
+
+/** A new issue on GitHub and its issues.opened delivery. */
+export async function openIssue(issue: FakeIssue): Promise<void> {
+    const shaped = await control<{ issue: unknown; repository: unknown }>('/__e2e/issues', issue);
+    const status = await deliver('issues', {
+        action: 'opened',
+        issue: shaped.issue,
+        repository: shaped.repository,
+        sender: sender(issue.author),
+        installation: { id: installationId, account: { id: owner.id } },
+    });
+    if (status !== 200) throw new Error(`The API answered ${status} to the issues webhook.`);
+}
+
+/** An issues.edited delivery for an issue the fake already has. It changes no inbox entry. */
+export async function editIssue(repo: string, number: number): Promise<void> {
+    const shaped = await control<{ issue: unknown; repository: unknown }>('/__e2e/issue-shape', { repo, number });
+    const status = await deliver('issues', {
+        action: 'edited',
+        issue: shaped.issue,
+        repository: shaped.repository,
+        sender: sender(owner),
+        installation: { id: installationId, account: { id: owner.id } },
+    });
+    if (status !== 200) throw new Error(`The API answered ${status} to the issues webhook.`);
+}
+
+/** A new comment on GitHub and its issue_comment.created delivery. */
+export async function addComment(comment: FakeComment): Promise<void> {
+    const shaped = await control<{ comment: unknown; issue: unknown; repository: unknown }>('/__e2e/comments', comment);
+    const status = await deliver('issue_comment', {
+        action: 'created',
+        comment: shaped.comment,
+        issue: shaped.issue,
+        repository: shaped.repository,
+        sender: sender(comment.author),
+        installation: { id: installationId, account: { id: owner.id } },
+    });
+    if (status !== 200) throw new Error(`The API answered ${status} to the issue_comment webhook.`);
+}
+
+/** The writes the fake GitHub recorded, with the login each token belongs to. */
+export async function recordedWrites(): Promise<{ method: string; path: string; body: Record<string, unknown>; login: string }[]> {
+    const response = await fetch(`${env('E2E_FAKE_GITHUB_URL')}/__e2e/writes`);
+    return (await response.json()) as { method: string; path: string; body: Record<string, unknown>; login: string }[];
+}

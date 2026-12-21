@@ -1,0 +1,91 @@
+'use client';
+
+import { useId } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+
+export interface SidebarProps {
+    untriagedCount: number;
+    login: string;
+    monitorUrl?: string;
+    onSignOut: () => void;
+}
+
+const itemClass = 'flex items-center justify-between rounded-lg px-3 py-2.5 text-sm';
+const idleClass = `${itemClass} text-gray-700 hover:bg-gray-50`;
+const currentClass = `${itemClass} bg-blue-50 font-semibold text-blue-700`;
+
+function DisabledItem({ label }: { label: string }) {
+    const reasonId = useId();
+    return (
+        <div
+            role="link"
+            aria-disabled="true"
+            aria-describedby={reasonId}
+            tabIndex={0}
+            className={`group ${itemClass} cursor-not-allowed text-gray-500 focus-visible:outline-2 focus-visible:outline-blue-700`}
+        >
+            {label}
+            <span id={reasonId} className="text-xs text-gray-600 opacity-0 group-hover:opacity-100 group-focus:opacity-100">
+                Coming soon
+            </span>
+        </div>
+    );
+}
+
+export function Sidebar({ untriagedCount, login, monitorUrl, onSignOut }: SidebarProps) {
+    const pathname = usePathname();
+    const isCurrent = (href: string) => (href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`));
+    const linkProps = (href: string) => ({
+        href,
+        className: isCurrent(href) ? currentClass : idleClass,
+        'aria-current': isCurrent(href) ? ('page' as const) : undefined,
+    });
+
+    return (
+        <nav
+            aria-label="Main"
+            className="box-border flex max-w-full flex-[1_1_220px] flex-col gap-6 border-b border-gray-200 min-[780px]:border-b-0 min-[780px]:border-r bg-white px-4 py-6"
+        >
+            <div className="px-2 text-lg font-bold">Tumo Issues</div>
+            <div className="flex flex-col gap-1">
+                <Link {...linkProps('/')}>
+                    Inbox
+                    {untriagedCount > 0 && (
+                        <span className="rounded-full bg-blue-700 px-2 py-px text-xs text-white">{untriagedCount}</span>
+                    )}
+                </Link>
+                <DisabledItem label="Board" />
+                <Link {...linkProps('/repos')}>Repos</Link>
+                <DisabledItem label="Labels" />
+                <DisabledItem label="Rules" />
+                <DisabledItem label="Settings" />
+            </div>
+            {monitorUrl && (
+                <div className="flex flex-col gap-1 border-t border-gray-200 pt-4">
+                    <div className="px-3 text-xs text-gray-600">Other tools</div>
+                    <a href={monitorUrl} className={idleClass}>
+                        Tumogroup monitor
+                        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#4B5563" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                            <path d="M4 2h6v6M10 2L3 9" />
+                        </svg>
+                    </a>
+                </div>
+            )}
+            <div className="mt-auto flex items-center justify-between gap-2 px-2 text-sm text-gray-700">
+                <div className="flex min-w-0 items-center gap-2.5">
+                    <div
+                        aria-hidden="true"
+                        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[13px] font-semibold text-blue-900"
+                    >
+                        {login.slice(0, 2).toUpperCase()}
+                    </div>
+                    <span className="truncate">{login}</span>
+                </div>
+                <button type="button" onClick={onSignOut} className="rounded-lg px-2 py-1 text-sm text-blue-700 hover:bg-blue-50">
+                    Sign out
+                </button>
+            </div>
+        </nav>
+    );
+}

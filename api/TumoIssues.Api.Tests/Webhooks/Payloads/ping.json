@@ -1,0 +1,31 @@
+{
+  "zen": "Keep it logically awesome.",
+  "hook_id": 123456789,
+  "hook": {
+    "type": "App",
+    "id": 123456789,
+    "name": "web",
+    "active": true,
+    "events": [
+      "issues",
+      "issue_comment",
+      "label",
+      "pull_request",
+      "repository"
+    ],
+    "config": {
+      "content_type": "json",
+      "insecure_ssl": "0",
+      "url": "https://issues-api.prod.tumogroup.com/api/github/webhook"
+    },
+    "app_id": 123456
+  },
+  "sender": {
+    "login": "owner",
+    "id": 1001,
+    "node_id": "U_kgDOAAAD6Q",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+    "type": "User",
+    "site_admin": false
+  }
+}

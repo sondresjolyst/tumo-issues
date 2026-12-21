@@ -1,0 +1,52 @@
+{
+  "action": "added",
+  "installation": {
+    "id": 77,
+    "account": {
+      "login": "owner",
+      "id": 1001,
+      "node_id": "U_kgDOAAAD6Q",
+      "type": "User",
+      "site_admin": false
+    },
+    "repository_selection": "selected",
+    "app_id": 123456,
+    "app_slug": "tumo-issues",
+    "target_id": 1001,
+    "target_type": "User",
+    "permissions": {
+      "issues": "write",
+      "metadata": "read",
+      "pull_requests": "read"
+    },
+    "events": [
+      "issues",
+      "issue_comment",
+      "label",
+      "pull_request",
+      "repository"
+    ],
+    "created_at": "2026-12-20T08:00:00Z",
+    "updated_at": "2026-12-20T08:00:00Z"
+  },
+  "repository_selection": "selected",
+  "repositories_added": [
+    {
+      "id": 700001,
+      "node_id": "R_kgDOAAqtYQ",
+      "name": "garge-app",
+      "full_name": "owner/garge-app",
+      "private": false
+    }
+  ],
+  "repositories_removed": [],
+  "requester": null,
+  "sender": {
+    "login": "owner",
+    "id": 1001,
+    "node_id": "U_kgDOAAAD6Q",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+    "type": "User",
+    "site_admin": false
+  }
+}

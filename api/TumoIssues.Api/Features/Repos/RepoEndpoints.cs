@@ -1,0 +1,124 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using TumoIssues.Api.Features.Issues;
+using TumoIssues.Api.GitHub;
+using TumoIssues.Api.Infrastructure;
+using TumoIssues.Api.Models;
+using TumoIssues.Api.Sync;
+
+namespace TumoIssues.Api.Features.Repos;
+
+public sealed record RepoRowDto(
+    long Id,
+    string Name,
+    bool Private,
+    int Open,
+    int Untriaged,
+    int NoReply,
+    int? OldestOpenNumber,
+    int? OldestOpenDays,
+    DateTimeOffset? LastActivityAt);
+
+public sealed record RepoTotalsDto(int Open, int Untriaged, int WaitingOnReply, int Repos);
+
+public sealed record RepoListDto(RepoTotalsDto Totals, RepoRowDto[] Rows);
+
+public sealed class RepoEndpoints : IEndpoint
+{
+    private static readonly TimeSpan LabelsCacheTime = TimeSpan.FromMinutes(5);
+
+    public void Map(IEndpointRouteBuilder app)
+    {
+        app.MapGet("/api/repos", ListAsync);
+        app.MapGet("/api/repos/{id:long}/labels", LabelsAsync);
+    }
+
+    private static async Task<IResult> ListAsync(AppDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        var repos = await db.Repositories
+            .Where(r => r.RemovedAt == null && !r.Archived && r.HasIssues)
+            .OrderBy(r => r.Name)
+            .Select(r => new { r.Id, r.Name, r.Private })
+            .ToListAsync(ct);
+
+        var listed = db.Repositories.Where(r => r.RemovedAt == null && !r.Archived && r.HasIssues).Select(r => r.Id);
+        var countable = db.Issues.Where(i => !i.IsPullRequest && i.DeletedAt == null && listed.Contains(i.RepositoryId));
+        var open = await countable
+            .Where(i => i.State == IssueState.Open)
+            .GroupBy(i => i.RepositoryId)
+            .Select(g => new
+            {
+                RepositoryId = g.Key,
+                Count = g.Count(),
+                NoReply = g.Count(i => i.LastOtherActivityAt > (i.LastOwnerReplyAt ?? IssueWriter.NoOtherActivity)),
+                OldestCreatedAt = g.Min(i => i.CreatedAt),
+            })
+            .ToDictionaryAsync(x => x.RepositoryId, ct);
+        var oldestOpen = await countable
+            .Where(i => i.State == IssueState.Open)
+            .GroupBy(i => i.RepositoryId)
+            .Select(g => new
+            {
+                RepositoryId = g.Key,
+                Number = g.OrderBy(i => i.CreatedAt).ThenBy(i => i.Number).Select(i => i.Number).First(),
+            })
+            .ToDictionaryAsync(x => x.RepositoryId, x => x.Number, ct);
+        var untriaged = await (
+            from e in db.InboxEntries
+            join i in countable on e.IssueId equals i.Id
+            where e.TriagedAt == null
+            group e by i.RepositoryId into g
+            select new { RepositoryId = g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.RepositoryId, x => x.Count, ct);
+        var lastActivity = await countable
+            .GroupBy(i => i.RepositoryId)
+            .Select(g => new { RepositoryId = g.Key, At = g.Max(i => i.UpdatedAt) })
+            .ToDictionaryAsync(x => x.RepositoryId, x => x.At, ct);
+
+        var now = clock.GetUtcNow();
+        var rows = repos.Select(r =>
+        {
+            var hasOpen = open.TryGetValue(r.Id, out var stats);
+            return new RepoRowDto(
+                r.Id, r.Name, r.Private, stats?.Count ?? 0, untriaged.GetValueOrDefault(r.Id), stats?.NoReply ?? 0,
+                hasOpen ? oldestOpen[r.Id] : null, hasOpen ? (int)(now - stats!.OldestCreatedAt).TotalDays : null,
+                lastActivity.TryGetValue(r.Id, out var at) ? at : null);
+        }).ToArray();
+
+        var totals = new RepoTotalsDto(rows.Sum(r => r.Open), rows.Sum(r => r.Untriaged), rows.Sum(r => r.NoReply), rows.Length);
+        return Results.Ok(new RepoListDto(totals, rows));
+    }
+
+    private static async Task<IResult> LabelsAsync(
+        long id, AppDbContext db, IGitHubAppClient github, IMemoryCache cache, CancellationToken ct)
+    {
+        var fullName = await db.Repositories
+            .Where(r => r.Id == id && r.RemovedAt == null)
+            .Select(r => r.FullName)
+            .SingleOrDefaultAsync(ct);
+        if (fullName is null)
+            return Results.NotFound();
+
+        if (cache.TryGetValue(CacheKey(id), out IssueLabelDto[]? cached) && cached is not null)
+            return Results.Ok(cached);
+
+        try
+        {
+            var labels = (await github.ListLabelsAsync(fullName, ct))
+                .OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(l => new IssueLabelDto(l.Name, l.Color))
+                .ToArray();
+            cache.Set(CacheKey(id), labels, LabelsCacheTime);
+            return Results.Ok(labels);
+        }
+        catch (GitHubUnavailableException)
+        {
+            return Results.Json(new { code = "githubUnavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (GitHubRepositoryGoneException)
+        {
+            return Results.NotFound();
+        }
+    }
+
+    private static string CacheKey(long repositoryId) => $"repo-labels:{repositoryId}";
+}

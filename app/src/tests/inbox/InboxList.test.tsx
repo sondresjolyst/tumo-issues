@@ -1,0 +1,216 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { InboxView } from '@/components/inbox/InboxView';
+import { UntriagedProvider } from '@/services/untriaged';
+import { getInbox, triage } from '@/services/inbox';
+import { getIssue, postComment } from '@/services/issues';
+import { getRepos } from '@/services/repos';
+import { nav } from './navigation';
+import { coded, issue, item, page, repos } from './fixtures';
+
+vi.mock('next/navigation', async () => (await import('./navigation')).navigationMock());
+vi.mock('@/services/inbox', () => ({ getInbox: vi.fn(), triage: vi.fn() }));
+vi.mock('@/services/repos', () => ({ getRepos: vi.fn(), getRepoLabels: vi.fn() }));
+vi.mock('@/services/issues', () => ({
+    getIssue: vi.fn(),
+    savePlan: vi.fn(),
+    postComment: vi.fn(),
+    setIssueState: vi.fn(),
+    setIssueLabels: vi.fn(),
+}));
+
+const HIDE_BOTS_KEY = 'tumo-issues.hideBots';
+const refreshBadge = vi.fn();
+
+const renderInbox = () =>
+    render(
+        <UntriagedProvider refresh={refreshBadge}>
+            <InboxView />
+        </UntriagedProvider>,
+    );
+
+const rows = [
+    item(),
+    item({ id: 2, issueId: 12, repoName: 'garge-api', number: 133, title: 'Battery level jumps', kind: 'CommentCreated', excerpt: 'Any news?' }),
+];
+
+describe('InboxView', () => {
+    beforeEach(() => {
+        vi.mocked(getInbox).mockReset().mockResolvedValue(page(rows));
+        vi.mocked(triage).mockReset().mockResolvedValue();
+        vi.mocked(getRepos).mockReset().mockResolvedValue(repos);
+        vi.mocked(getIssue).mockReset().mockResolvedValue(issue());
+        refreshBadge.mockReset();
+        nav.replace.mockClear();
+        nav.set('');
+        localStorage.clear();
+        sessionStorage.clear();
+    });
+
+    it('mark triaged is disabled with a reason until something is selected', async () => {
+        const user = userEvent.setup();
+        renderInbox();
+        const button = await screen.findByRole('button', { name: 'Mark triaged' });
+        expect(button).toBeDisabled();
+        expect(button).toHaveAccessibleDescription('Select items to act on them');
+
+        await user.click(screen.getByRole('checkbox', { name: 'Select garge-api #133' }));
+        expect(button).toBeEnabled();
+
+        vi.mocked(getInbox).mockClear();
+        await user.click(button);
+        expect(triage).toHaveBeenCalledWith([2]);
+        // Paging shifts after triage, so the list starts over from the first page.
+        await waitFor(() => expect(getInbox).toHaveBeenCalledWith(expect.objectContaining({ page: 1 })));
+        expect(refreshBadge).toHaveBeenCalled();
+        await waitFor(() => expect(button).toBeDisabled());
+    });
+
+    it('hide bots is remembered', async () => {
+        const user = userEvent.setup();
+        const first = renderInbox();
+        await user.click(await screen.findByRole('switch', { name: 'Hide bots' }));
+        await waitFor(() => expect(getInbox).toHaveBeenLastCalledWith(expect.objectContaining({ hideBots: true })));
+        expect(localStorage.getItem(HIDE_BOTS_KEY)).toBe('1');
+        first.unmount();
+
+        nav.set('');
+        vi.mocked(getInbox).mockClear();
+        renderInbox();
+        expect(await screen.findByRole('switch', { name: 'Hide bots' })).toHaveAttribute('aria-checked', 'true');
+        await waitFor(() => expect(getInbox).toHaveBeenCalled());
+        expect(getInbox).not.toHaveBeenCalledWith(expect.objectContaining({ hideBots: false }));
+    });
+
+    it('still loads when storage is blocked', async () => {
+        const blocked = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+            throw new DOMException('blocked', 'SecurityError');
+        });
+        const blockedSet = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new DOMException('blocked', 'SecurityError');
+        });
+        try {
+            const user = userEvent.setup();
+            renderInbox();
+            expect(await screen.findByText('Sensor shows offline after firmware update')).toBeInTheDocument();
+            await user.click(screen.getByRole('switch', { name: 'Hide bots' }));
+            await waitFor(() => expect(getInbox).toHaveBeenLastCalledWith(expect.objectContaining({ hideBots: true })));
+        } finally {
+            blocked.mockRestore();
+            blockedSet.mockRestore();
+        }
+    });
+
+    it('filters are kept in the url', async () => {
+        const user = userEvent.setup();
+        nav.set('repos=1,2&show=issues&issue=11');
+        renderInbox();
+        await waitFor(() =>
+            expect(getInbox).toHaveBeenCalledWith({ repoIds: [1, 2], hideBots: false, show: 'issues', page: 1 }),
+        );
+        // The open panel survives a reload.
+        expect(await screen.findByRole('region', { name: 'Issue garge-app #212' })).toBeInTheDocument();
+        expect(getIssue).toHaveBeenCalledWith(11);
+
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Show' }), 'comments');
+        expect(nav.query.get('show')).toBe('comments');
+        expect(nav.query.get('repos')).toBe('1,2');
+        expect(nav.query.get('issue')).toBe('11');
+        await waitFor(() => expect(getInbox).toHaveBeenLastCalledWith(expect.objectContaining({ show: 'comments' })));
+
+        await user.click(screen.getByRole('switch', { name: 'Hide bots' }));
+        expect(nav.query.get('hideBots')).toBe('1');
+    });
+
+    it('escape closes the panel and focus returns to the row', async () => {
+        const user = userEvent.setup();
+        renderInbox();
+        const row = await screen.findByRole('button', { name: /Sensor shows offline/ });
+        await user.click(row);
+        expect(nav.query.get('issue')).toBe('11');
+        const panel = await screen.findByRole('region', { name: 'Issue garge-app #212' });
+        await user.click(within(panel).getByRole('heading', { name: /Sensor shows offline/ }));
+
+        await user.keyboard('{Escape}');
+        expect(screen.queryByRole('region', { name: /Issue/ })).toBeNull();
+        expect(nav.query.get('issue')).toBeNull();
+        expect(row).toHaveFocus();
+    });
+
+    it('escape keeps the panel open while the reply box holds text', async () => {
+        const user = userEvent.setup();
+        nav.set('issue=11');
+        renderInbox();
+        await user.type(await screen.findByRole('textbox', { name: 'Reply on GitHub' }), 'Draft');
+        await user.keyboard('{Escape}');
+        expect(screen.getByRole('region', { name: 'Issue garge-app #212' })).toBeInTheDocument();
+
+        await user.type(screen.getByRole('textbox', { name: 'Private note' }), 'Note');
+        await user.keyboard('{Escape}');
+        expect(screen.queryByRole('region', { name: /Issue/ })).toBeNull();
+    });
+
+    it('escape moves focus to the heading when the issue has no row on this page', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getIssue).mockResolvedValue(issue({ id: 99, number: 7 }));
+        nav.set('issue=99');
+        renderInbox();
+        await screen.findByRole('region', { name: 'Issue garge-app #7' });
+        await user.keyboard('{Escape}');
+        expect(screen.getByRole('heading', { name: 'Inbox' })).toHaveFocus();
+    });
+
+    it('the sign-in link brings the owner back to the open issue', async () => {
+        const user = userEvent.setup();
+        vi.mocked(postComment).mockRejectedValue(coded('githubSignInNeeded'));
+        nav.set('show=issues&issue=11');
+        renderInbox();
+        await user.type(await screen.findByRole('textbox', { name: 'Reply on GitHub' }), 'Hello');
+        await user.click(screen.getByRole('button', { name: 'Comment' }));
+        expect(await screen.findByRole('link', { name: 'Sign in' })).toHaveAttribute(
+            'href',
+            `/login?returnTo=${encodeURIComponent('/?show=issues&issue=11')}`,
+        );
+    });
+
+    it('a new page starts with nothing selected', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getInbox).mockResolvedValue(page(rows, { total: 120 }));
+        renderInbox();
+        await user.click(await screen.findByRole('checkbox', { name: 'Select garge-app #212' }));
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        await waitFor(() => expect(getInbox).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
+        expect(screen.getByRole('checkbox', { name: 'Select garge-app #212' })).not.toBeChecked();
+        expect(screen.getByRole('button', { name: 'Mark triaged' })).toBeDisabled();
+    });
+
+    it('a triage that fails partway still reloads and then shows the error', async () => {
+        const user = userEvent.setup();
+        vi.mocked(triage).mockRejectedValue(new Error('Could not mark them triaged.'));
+        renderInbox();
+        await user.click(await screen.findByRole('checkbox', { name: 'Select garge-app #212' }));
+        vi.mocked(getInbox).mockClear();
+        await user.click(screen.getByRole('button', { name: 'Mark triaged' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Could not mark them triaged.');
+        expect(getInbox).toHaveBeenCalledWith(expect.objectContaining({ page: 1 }));
+        expect(refreshBadge).toHaveBeenCalled();
+    });
+
+    it('a poll keeps the selection', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+            renderInbox();
+            const box = await screen.findByRole('checkbox', { name: 'Select garge-app #212' });
+            await user.click(box);
+            vi.mocked(getInbox).mockClear();
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(30_000);
+            });
+            expect(getInbox).toHaveBeenCalledTimes(1);
+            expect(screen.getByRole('checkbox', { name: 'Select garge-app #212' })).toBeChecked();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

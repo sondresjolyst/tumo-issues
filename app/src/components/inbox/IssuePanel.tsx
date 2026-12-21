@@ -1,0 +1,376 @@
+'use client';
+
+import { useEffect, useId, useRef, useState, type Ref } from 'react';
+import Link from 'next/link';
+import { Markdown } from '@sjolystinnovation/app-kit/markdown';
+import { Alert, TextArea } from '@sjolystinnovation/app-kit/ui';
+import { actionErrorText, errorCode, GITHUB_SIGN_IN_NEEDED, PLAN_CONFLICT } from '@/lib/actionErrors';
+import { readDraft, writeDraft } from '@/lib/drafts';
+import { ageAgo } from '@/lib/time';
+import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
+import { COLUMNS, PRIORITIES, type IssueDetail, type Plan, type PlanRequest, type Priority } from '@/services/types';
+import { LabelEditor } from './LabelEditor';
+
+export interface IssuePanelProps {
+    issueId: number;
+    /** The sign-in page with a way back to this issue. */
+    signInHref: string;
+    /** True once GitHub has answered that the owner must sign in again. It holds until the page reloads. */
+    githubSignInNeeded: boolean;
+    onGitHubSignInNeeded: () => void;
+    onClose: () => void;
+    ref?: Ref<HTMLElement>;
+}
+
+const DEFAULT_COLUMN = 'Inbox';
+const DEFAULT_PRIORITY: Priority = 'Normal';
+const NOTE_MAX = 4000;
+
+const planOf = (plan: Plan | null): PlanRequest => ({
+    column: plan?.column ?? DEFAULT_COLUMN,
+    priority: plan?.priority ?? DEFAULT_PRIORITY,
+    note: plan?.note ?? null,
+});
+
+const selectClass = 'rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-sm text-gray-900 disabled:bg-gray-100';
+const badgeClass = 'rounded-full bg-gray-100 px-2 text-xs text-gray-700';
+
+type Pending = 'comment' | 'state' | null;
+
+/** The issue beside the inbox, where the owner plans it and acts on it on GitHub. */
+export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSignInNeeded, onClose, ref }: IssuePanelProps) {
+    const [detail, setDetail] = useState<IssueDetail | null>(null);
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [column, setColumn] = useState(DEFAULT_COLUMN);
+    const [priority, setPriority] = useState<Priority>(DEFAULT_PRIORITY);
+    const [note, setNote] = useState('');
+    const [savedNote, setSavedNote] = useState('');
+    const [planError, setPlanError] = useState<string | null>(null);
+    const [reply, setReply] = useState(() => (typeof window === 'undefined' ? '' : readDraft(issueId)));
+    const [replyError, setReplyError] = useState<string | undefined>();
+    const [pending, setPending] = useState<Pending>(null);
+    const [actionError, setActionError] = useState<string | null>(null);
+    const noteHelpId = useId();
+    const signInId = useId();
+    const savedReplyId = useId();
+
+    // The plan as the owner last set it here, and as the server last confirmed it.
+    const localPlan = useRef<PlanRequest>({ column: DEFAULT_COLUMN, priority: DEFAULT_PRIORITY, note: null });
+    const confirmedPlan = useRef<PlanRequest>({ column: DEFAULT_COLUMN, priority: DEFAULT_PRIORITY, note: null });
+    const planQueue = useRef<Promise<void>>(Promise.resolve());
+    const planTicket = useRef(0);
+
+    const showPlan = (plan: PlanRequest) => {
+        confirmedPlan.current = plan;
+        localPlan.current = { ...plan, note: localPlan.current.note };
+        setColumn(plan.column);
+        setPriority(plan.priority);
+    };
+
+    const showDetail = (next: IssueDetail) => {
+        setDetail(next);
+        showPlan(planOf(next.plan));
+    };
+
+    useEffect(() => {
+        let active = true;
+        getIssue(issueId).then(
+            (loaded) => {
+                if (!active) return;
+                setDetail(loaded);
+                localPlan.current = planOf(loaded.plan);
+                confirmedPlan.current = planOf(loaded.plan);
+                setColumn(loaded.plan?.column ?? DEFAULT_COLUMN);
+                setPriority(loaded.plan?.priority ?? DEFAULT_PRIORITY);
+                setNote(loaded.plan?.note ?? '');
+                setSavedNote(loaded.plan?.note ?? '');
+            },
+            (err: unknown) => active && setLoadError(actionErrorText(err, 'Could not load the issue.')),
+        );
+        return () => {
+            active = false;
+        };
+    }, [issueId]);
+
+    const applyPlan = (saved: Plan) => {
+        setDetail((d) => (d ? { ...d, plan: saved } : d));
+        showPlan(planOf(saved));
+        setSavedNote(saved.note ?? '');
+    };
+
+    /**
+     * Saves one plan change. Saves run one at a time, each sends the latest local plan, and only the
+     * last answer shows, so a note saved on blur and a column changed right after both stick. A first
+     * save that raced with the sync gets a conflict, so it reloads the issue and saves once more.
+     */
+    const queuePlan = (change: Partial<PlanRequest>) => {
+        localPlan.current = { ...localPlan.current, ...change };
+        setColumn(localPlan.current.column);
+        setPriority(localPlan.current.priority);
+        setPlanError(null);
+        const ticket = ++planTicket.current;
+        const save = async () => {
+            // A later change is queued and sends this one with it.
+            if (ticket !== planTicket.current) return;
+            try {
+                let saved: Plan;
+                try {
+                    saved = await savePlan(issueId, localPlan.current);
+                } catch (err) {
+                    if (errorCode(err) !== PLAN_CONFLICT) throw err;
+                    const fresh = await getIssue(issueId);
+                    setDetail((d) => (d ? { ...fresh, comments: d.comments } : fresh));
+                    saved = await savePlan(issueId, localPlan.current);
+                }
+                // The server holds this plan now, so a later failure falls back to it.
+                confirmedPlan.current = planOf(saved);
+                if (ticket === planTicket.current) applyPlan(saved);
+            } catch (err) {
+                if (ticket !== planTicket.current) return;
+                const kept = confirmedPlan.current;
+                localPlan.current = { ...kept, note: localPlan.current.note };
+                setColumn(kept.column);
+                setPriority(kept.priority);
+                setPlanError(actionErrorText(err, 'Could not save the plan.'));
+            }
+        };
+        // The rejection handler keeps one failure from blocking every later save.
+        planQueue.current = planQueue.current.then(save, save);
+    };
+
+    const failed = (err: unknown, fallback: string) => {
+        if (errorCode(err) === GITHUB_SIGN_IN_NEEDED) onGitHubSignInNeeded();
+        else setActionError(actionErrorText(err, fallback));
+    };
+
+    const comment = async () => {
+        if (!reply.trim()) {
+            setReplyError('Write a comment first.');
+            return;
+        }
+        setPending('comment');
+        setActionError(null);
+        try {
+            const posted = await postComment(issueId, reply);
+            setDetail((d) => (d ? { ...d, comments: [...d.comments, posted] } : d));
+            setReply('');
+            writeDraft(issueId, '');
+        } catch (err) {
+            failed(err, 'Could not post the comment.');
+        } finally {
+            setPending(null);
+        }
+    };
+
+    const toggleState = async () => {
+        if (!detail) return;
+        setPending('state');
+        setActionError(null);
+        try {
+            showDetail(await setIssueState(issueId, detail.state === 'Open' ? 'Closed' : 'Open'));
+        } catch (err) {
+            failed(err, 'Could not change the issue.');
+        } finally {
+            setPending(null);
+        }
+    };
+
+    const saveLabels = async (labels: string[]) => {
+        setActionError(null);
+        try {
+            showDetail(await setIssueLabels(issueId, labels));
+            return true;
+        } catch (err) {
+            failed(err, 'Could not save the labels.');
+            return false;
+        }
+    };
+
+    const label = detail ? `Issue ${detail.repoName} #${detail.number}` : 'Issue';
+    const githubBlocked = githubSignInNeeded || pending !== null;
+    const blockedBy = githubSignInNeeded ? signInId : undefined;
+
+    return (
+        <section
+            ref={ref}
+            aria-label={label}
+            className="box-border flex min-w-0 flex-[1_1_420px] flex-col gap-5 self-stretch border-t border-gray-200 bg-white p-7 min-[1140px]:sticky min-[1140px]:top-0 min-[1140px]:max-h-screen min-[1140px]:overflow-y-auto min-[1140px]:border-t-0 min-[1140px]:border-l"
+        >
+            <div className="flex items-center justify-between gap-3">
+                <div className="text-[13px] text-gray-600">{detail ? `${detail.repoName} #${detail.number}` : ''}</div>
+                <div className="flex items-center gap-2">
+                    {detail && (
+                        <a href={detail.htmlUrl} target="_blank" rel="noopener noreferrer" className="text-[13px] text-blue-700 hover:text-blue-900">
+                            Open on GitHub
+                        </a>
+                    )}
+                    <button
+                        type="button"
+                        aria-label="Close panel"
+                        onClick={onClose}
+                        className="flex size-8 items-center justify-center rounded-lg border border-gray-200 bg-white hover:bg-gray-50"
+                    >
+                        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="#374151" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+                            <path d="M2 2l10 10M12 2L2 12" />
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            {loadError && <Alert variant="error">{loadError}</Alert>}
+            {!detail && !loadError && <p className="text-sm text-gray-600">Loading...</p>}
+
+            {detail && (
+                <>
+                    <h2 className="text-[22px] leading-[1.3] font-bold wrap-anywhere">{detail.title}</h2>
+                    <div className="flex flex-wrap items-center gap-2 text-[13px] text-gray-600">
+                        <span
+                            className={`rounded-full px-2.5 py-0.5 font-semibold ${detail.state === 'Open' ? 'bg-green-100 text-green-800' : 'bg-purple-100 text-purple-800'}`}
+                        >
+                            {detail.state}
+                        </span>
+                        {detail.authorLogin} opened {ageAgo(detail.createdAt)}
+                        {detail.authorIsBot && <span className={badgeClass}>bot</span>}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                        <label className="flex flex-col gap-1 text-[13px] text-gray-700">
+                            Column
+                            <select
+                                className={selectClass}
+                                value={column}
+                                onChange={(e) => queuePlan({ column: e.target.value })}
+                            >
+                                {COLUMNS.map((c) => (
+                                    <option key={c}>{c}</option>
+                                ))}
+                            </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-[13px] text-gray-700">
+                            Priority
+                            <select
+                                className={selectClass}
+                                value={priority}
+                                onChange={(e) => queuePlan({ priority: e.target.value as Priority })}
+                            >
+                                {PRIORITIES.map((p) => (
+                                    <option key={p}>{p}</option>
+                                ))}
+                            </select>
+                        </label>
+                    </div>
+                    {planError && <Alert variant="error">{planError}</Alert>}
+
+                    <LabelEditor
+                        repoId={detail.repositoryId}
+                        current={detail.labels}
+                        disabled={githubBlocked}
+                        describedBy={blockedBy}
+                        onSave={saveLabels}
+                    />
+
+                    <div className="rounded-[10px] border border-gray-200 px-4 py-3.5 text-sm text-gray-800">
+                        {detail.body ? (
+                            <div className="space-y-3">
+                                <Markdown externalLinks>{detail.body}</Markdown>
+                            </div>
+                        ) : (
+                            <p className="text-gray-600">No description.</p>
+                        )}
+                    </div>
+
+                    {detail.comments.length > 0 && (
+                        <ol aria-label="Comments" className="flex flex-col gap-3">
+                            {detail.comments.map((c) => (
+                                <li key={c.id} className="rounded-[10px] border border-gray-200 px-4 py-3 text-sm text-gray-800">
+                                    <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-gray-600">
+                                        <span className="font-semibold text-gray-900">{c.authorLogin}</span>
+                                        {c.authorIsBot && <span className={badgeClass}>bot</span>}
+                                        <span>{ageAgo(c.createdAt)}</span>
+                                    </div>
+                                    <div className="space-y-3">
+                                        <Markdown externalLinks>{c.body}</Markdown>
+                                    </div>
+                                </li>
+                            ))}
+                        </ol>
+                    )}
+
+                    <div className="flex flex-col gap-1.5 rounded-lg border border-amber-300 bg-amber-50 p-3">
+                        <TextArea
+                            label="Private note"
+                            rows={2}
+                            maxLength={NOTE_MAX}
+                            value={note}
+                            aria-describedby={noteHelpId}
+                            onChange={(e) => setNote(e.target.value)}
+                            onBlur={() => {
+                                if (note !== savedNote) queuePlan({ note: note || null });
+                            }}
+                        />
+                        <span id={noteHelpId} className="text-xs text-gray-600">
+                            Only you see this. It never goes to GitHub.
+                        </span>
+                    </div>
+
+                    <div className="flex flex-col gap-2 border-t border-gray-200 pt-4">
+                        {githubSignInNeeded && (
+                            <Alert variant="warning">
+                                <span id={signInId}>Sign in again to act on GitHub</span>{' '}
+                                <Link href={signInHref} className="font-semibold underline">
+                                    Sign in
+                                </Link>
+                            </Alert>
+                        )}
+                        {actionError && <Alert variant="error">{actionError}</Alert>}
+                        <TextArea
+                            label="Reply on GitHub"
+                            rows={4}
+                            placeholder="Write a comment"
+                            value={reply}
+                            error={replyError}
+                            data-reply-box=""
+                            onChange={(e) => {
+                                setReply(e.target.value);
+                                writeDraft(issueId, e.target.value);
+                                setReplyError(undefined);
+                            }}
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                            <select aria-label="Saved reply" disabled aria-describedby={savedReplyId} className={selectClass}>
+                                <option>Saved reply</option>
+                            </select>
+                            <span id={savedReplyId} className="text-xs text-gray-600">
+                                Coming soon
+                            </span>
+                            <button
+                                type="button"
+                                disabled={githubBlocked}
+                                aria-describedby={blockedBy}
+                                onClick={() => void toggleState()}
+                                className="ml-auto rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-500"
+                            >
+                                {pending === 'state'
+                                    ? detail.state === 'Open'
+                                        ? 'Closing...'
+                                        : 'Reopening...'
+                                    : detail.state === 'Open'
+                                      ? 'Close issue'
+                                      : 'Reopen issue'}
+                            </button>
+                            <button
+                                type="button"
+                                disabled={githubBlocked}
+                                aria-describedby={blockedBy}
+                                onClick={() => void comment()}
+                                className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-900 disabled:cursor-not-allowed disabled:bg-gray-300 disabled:text-gray-600"
+                            >
+                                {pending === 'comment' ? 'Posting...' : 'Comment'}
+                            </button>
+                        </div>
+                    </div>
+                </>
+            )}
+        </section>
+    );
+}

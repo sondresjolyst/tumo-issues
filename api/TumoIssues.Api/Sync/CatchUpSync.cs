@@ -1,0 +1,238 @@
+using Microsoft.EntityFrameworkCore;
+using TumoIssues.Api.GitHub;
+using TumoIssues.Api.Infrastructure;
+using TumoIssues.Api.Models;
+
+namespace TumoIssues.Api.Sync;
+
+/// <summary>
+/// Reads from GitHub what the webhooks missed. A run refreshes the installed repositories, then lists each one's
+/// issues and comments updated since its last sync. Each repository is synced in a DI scope of its own.
+/// </summary>
+public sealed partial class CatchUpSync(
+    IServiceScopeFactory scopes,
+    IGitHubAppClient gitHub,
+    TimeProvider time,
+    ILogger<CatchUpSync> logger)
+{
+    /// <summary>
+    /// How far before the last sync each listing starts, so a clock that differs a little from GitHub's misses nothing.
+    /// </summary>
+    public static readonly TimeSpan Overlap = TimeSpan.FromMinutes(5);
+
+    /// <summary>How long a webhook delivery ID is kept. GitHub redelivers within hours, so a week is plenty.</summary>
+    public static readonly TimeSpan DeliveryRetention = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// Set when GitHub's rate limit stopped the last run. Every repository uses the same limit, so nothing is synced
+    /// before this time.
+    /// </summary>
+    public DateTimeOffset? RateLimitedUntil { get; private set; }
+
+    /// <summary>Syncs every installed repository. GitHub failures and the failure of one repository are logged, not thrown.</summary>
+    public async Task RunAsync(CancellationToken ct)
+    {
+        var start = time.GetUtcNow();
+        RateLimitedUntil = null;
+        await PruneDeliveriesAsync(start, ct);
+        try
+        {
+            foreach (var repository in await RefreshRepositoriesAsync(ct) ?? [])
+            {
+                if (!repository.HasIssues)
+                    continue;
+                try
+                {
+                    await SyncAsync(repository, start, ct);
+                }
+                catch (Exception ex) when (ex is not (GitHubConfigurationException or GitHubUnavailableException) && !ct.IsCancellationRequested)
+                {
+                    LogRepositoryFailed(logger, repository.FullName, ex.GetType().Name, ex);
+                }
+            }
+        }
+        catch (GitHubUnavailableException ex) when (ex.RetryAfter is { } wait)
+        {
+            RateLimit(wait);
+        }
+        catch (GitHubConfigurationException ex)
+        {
+            LogConfiguration(logger, ex.Message);
+        }
+    }
+
+    private async Task PruneDeliveriesAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var cutoff = now - DeliveryRetention;
+        await db.WebhookDeliveries.Where(d => d.ReceivedAt < cutoff).ExecuteDeleteAsync(ct);
+    }
+
+    /// <summary>
+    /// Syncs one repository right away, such as one just added to the installation. The repository list is refreshed
+    /// first, because the webhook that added it lacks some of its fields. While rate limited it does nothing, and
+    /// the next run gives the repository its first sync.
+    /// </summary>
+    public async Task SyncRepositoryAsync(long repositoryId, CancellationToken ct)
+    {
+        var start = time.GetUtcNow();
+        if (RateLimitedUntil > start)
+            return;
+        try
+        {
+            var repositories = await RefreshRepositoriesAsync(ct);
+            if (repositories?.FirstOrDefault(r => r.Id == repositoryId) is { HasIssues: true } repository)
+                await SyncAsync(repository, start, ct);
+        }
+        catch (GitHubUnavailableException ex) when (ex.RetryAfter is { } wait)
+        {
+            RateLimit(wait);
+        }
+        catch (GitHubConfigurationException ex)
+        {
+            LogConfiguration(logger, ex.Message);
+        }
+    }
+
+    private void RateLimit(TimeSpan wait)
+    {
+        RateLimitedUntil = time.GetUtcNow() + wait;
+        LogRateLimited(logger, RateLimitedUntil.Value);
+    }
+
+    /// <summary>
+    /// Stores the installed repositories, marks the ones no longer installed as removed and clears the mark on the
+    /// ones installed again. Returns null when GitHub could not list them. A rate limit is thrown.
+    /// </summary>
+    private async Task<IReadOnlyList<GhRepository>?> RefreshRepositoriesAsync(CancellationToken ct)
+    {
+        IReadOnlyList<GhRepository> repositories;
+        try
+        {
+            repositories = await gitHub.ListInstallationRepositoriesAsync(ct);
+        }
+        catch (GitHubUnavailableException ex) when (ex.RetryAfter is null)
+        {
+            LogUnavailable(logger, "the installation repositories", ex.Message);
+            return null;
+        }
+
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var writer = scope.ServiceProvider.GetRequiredService<IssueWriter>();
+        foreach (var repository in repositories)
+            await db.RetryOnUniqueViolationAsync(() => writer.UpsertRepositoryAsync(repository, ct));
+
+        var installed = repositories.Select(r => r.Id).ToList();
+        await db.Repositories
+            .Where(r => installed.Contains(r.Id) && r.RemovedAt != null)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.RemovedAt, (DateTimeOffset?)null), ct);
+        await writer.MarkRepositoriesRemovedAsync(r => !installed.Contains(r.Id), time.GetUtcNow(), ct);
+
+        // Issues turned off and on again leave a gap. Like a reinstalled repository, it gets a first sync then.
+        var withoutIssues = repositories.Where(r => !r.HasIssues).Select(r => r.Id).ToList();
+        await db.SyncStates
+            .Where(s => withoutIssues.Contains(s.RepositoryId) && s.LastSyncedAt != null)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.LastSyncedAt, (DateTimeOffset?)null), ct);
+        return repositories;
+    }
+
+    /// <summary>
+    /// Syncs issues, then comments, and moves the repository's last sync time to <paramref name="start"/> when both
+    /// finished. A first sync lists everything and creates no inbox entries. A rate limit is thrown, so the run stops.
+    /// </summary>
+    private async Task SyncAsync(GhRepository repository, DateTimeOffset start, CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var writer = scope.ServiceProvider.GetRequiredService<IssueWriter>();
+
+        var lastSyncedAt = await db.SyncStates
+            .Where(s => s.RepositoryId == repository.Id)
+            .Select(s => s.LastSyncedAt)
+            .FirstOrDefaultAsync(ct);
+        var since = lastSyncedAt - Overlap;
+
+        // Only what was created in the window goes to the inbox. An older issue or comment that changed since is
+        // one the owner has seen in the inbox before, or one from before the first sync.
+        bool IsNew(DateTimeOffset createdAt) => since is { } from && createdAt >= from;
+
+        try
+        {
+            // An issue that is new to the app but older than the window, such as one hidden as spam and shown again,
+            // has comments from before the window. The comment listing reaches back to its creation to store them.
+            var commentsSince = since;
+            await foreach (var issue in gitHub.ListIssuesSinceAsync(repository.FullName, since, ct))
+            {
+                var unknown = since is not null && await writer.FindIssueIdAsync(repository.Id, issue.Number, ct) is null;
+                await WriteAsync(db, () => writer.UpsertIssueAsync(issue, repository.Id, IsNew(issue.CreatedAt), ct), ct);
+                if (unknown && issue.CreatedAt < commentsSince)
+                    commentsSince = issue.CreatedAt;
+            }
+
+            await foreach (var comment in gitHub.ListIssueCommentsSinceAsync(repository.FullName, commentsSince, ct))
+            {
+                var issueId = await writer.FindIssueIdAsync(repository.Id, comment.IssueNumber, ct);
+                if (issueId is null)
+                {
+                    // The issue is hidden from the listing or was just removed. If it is listed again later, its
+                    // update brings it into that window, and the comment with it.
+                    LogOrphanComment(logger, comment.Id, repository.FullName, comment.IssueNumber);
+                    continue;
+                }
+                await WriteAsync(db, () => writer.UpsertCommentAsync(comment, issueId.Value, IsNew(comment.CreatedAt), ct), ct);
+            }
+        }
+        catch (GitHubUnavailableException ex) when (ex.RetryAfter is null)
+        {
+            LogUnavailable(logger, repository.FullName, ex.Message);
+            return;
+        }
+        catch (GitHubRepositoryGoneException)
+        {
+            await writer.MarkRepositoriesRemovedAsync(r => r.Id == repository.Id, time.GetUtcNow(), ct);
+            LogGone(logger, repository.FullName);
+            return;
+        }
+
+        await db.RetryOnUniqueViolationAsync(async () =>
+        {
+            var state = await db.SyncStates.FindAsync([repository.Id], ct);
+            if (state is null)
+            {
+                state = new SyncState { RepositoryId = repository.Id };
+                db.SyncStates.Add(state);
+            }
+            state.LastSyncedAt = start;
+            await db.SaveChangesAsync(ct);
+        });
+    }
+
+    /// <summary>Writes one item in a transaction, so an item that needs two saves is stored whole or not at all.</summary>
+    private static Task WriteAsync(AppDbContext db, Func<Task> write, CancellationToken ct) =>
+        db.RetryOnUniqueViolationAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            await write();
+            await transaction.CommitAsync(ct);
+        });
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "GitHub is unavailable for {What}, so the catch-up sync tries again next run: {Reason}")]
+    private static partial void LogUnavailable(ILogger logger, string what, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "GitHub's rate limit stopped the catch-up sync until {Until}.")]
+    private static partial void LogRateLimited(ILogger logger, DateTimeOffset until);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Repository {Repository} is gone from the GitHub App, so it is marked removed.")]
+    private static partial void LogGone(ILogger logger, string repository);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "The catch-up sync stopped because the GitHub App is not set up: {Reason}")]
+    private static partial void LogConfiguration(ILogger logger, string reason);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Syncing {Repository} failed with {ExceptionType}, so the run went on with the next repository.")]
+    private static partial void LogRepositoryFailed(ILogger logger, string repository, string exceptionType, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Comment {CommentId} in {Repository} is on issue {Number}, which is not stored, so it is skipped.")]
+    private static partial void LogOrphanComment(ILogger logger, long commentId, string repository, int number);
+}

@@ -1,0 +1,237 @@
+import { useState } from 'react';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { IssuePanel } from '@/components/inbox/IssuePanel';
+import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
+import { getRepoLabels } from '@/services/repos';
+import type { IssueComment, IssueDetail, Plan } from '@/services/types';
+import { coded, issue } from './fixtures';
+
+vi.mock('@/services/issues', () => ({
+    getIssue: vi.fn(),
+    savePlan: vi.fn(),
+    postComment: vi.fn(),
+    setIssueState: vi.fn(),
+    setIssueLabels: vi.fn(),
+}));
+vi.mock('@/services/repos', () => ({ getRepos: vi.fn(), getRepoLabels: vi.fn() }));
+
+function Harness() {
+    const [signInNeeded, setSignInNeeded] = useState(false);
+    return (
+        <IssuePanel
+            issueId={11}
+            signInHref="/login?returnTo=%2F%3Fissue%3D11"
+            githubSignInNeeded={signInNeeded}
+            onGitHubSignInNeeded={() => setSignInNeeded(true)}
+            onClose={() => {}}
+        />
+    );
+}
+
+const plan: Plan = { column: 'Inbox', previousColumn: null, priority: 'Normal', note: null, rank: 'a' };
+
+describe('IssuePanel', () => {
+    beforeEach(() => {
+        sessionStorage.clear();
+        vi.mocked(getIssue).mockReset().mockResolvedValue(issue());
+        vi.mocked(savePlan).mockReset();
+        vi.mocked(postComment).mockReset();
+        vi.mocked(setIssueState).mockReset();
+        vi.mocked(setIssueLabels).mockReset();
+        vi.mocked(getRepoLabels).mockReset().mockResolvedValue([
+            { name: 'bug', color: 'd73a4a' },
+            { name: 'customer', color: '5319e7' },
+        ]);
+    });
+
+    it('shows the issue with defaults when it has no plan', async () => {
+        render(<Harness />);
+        const panel = await screen.findByRole('region', { name: 'Issue garge-app #212' });
+        expect(within(panel).getByRole('link', { name: 'Open on GitHub' })).toHaveAttribute(
+            'href',
+            'https://github.com/sondresjolyst/garge-app/issues/212',
+        );
+        expect(within(panel).getByRole('combobox', { name: 'Column' })).toHaveValue('Inbox');
+        expect(within(panel).getByRole('combobox', { name: 'Priority' })).toHaveValue('Normal');
+        // The body is Markdown.
+        expect(within(panel).getByText('3.2.0').tagName).toBe('STRONG');
+        const saved = within(panel).getByRole('combobox', { name: 'Saved reply' });
+        expect(saved).toBeDisabled();
+        expect(saved).toHaveAccessibleDescription('Coming soon');
+    });
+
+    it('panel shows the sign-in prompt when github needs a new sign-in', async () => {
+        const user = userEvent.setup();
+        vi.mocked(postComment).mockRejectedValue(coded('githubSignInNeeded'));
+        render(<Harness />);
+        await user.type(await screen.findByRole('textbox', { name: 'Reply on GitHub' }), 'Thanks, looking into it.');
+        await user.click(screen.getByRole('button', { name: 'Comment' }));
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('Sign in again to act on GitHub');
+        expect(within(alert).getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login?returnTo=%2F%3Fissue%3D11');
+        for (const name of ['Comment', 'Close issue', 'Edit labels']) {
+            const button = screen.getByRole('button', { name });
+            expect(button).toBeDisabled();
+            expect(button).toHaveAccessibleDescription(/Sign in again to act on GitHub/);
+        }
+        // The reply stays so it is not lost.
+        expect(screen.getByRole('textbox', { name: 'Reply on GitHub' })).toHaveValue('Thanks, looking into it.');
+    });
+
+    it('private note saves on blur', async () => {
+        const user = userEvent.setup();
+        vi.mocked(savePlan).mockResolvedValue({ ...plan, note: 'Check the MQTT reconnect' });
+        render(<Harness />);
+        const note = await screen.findByRole('textbox', { name: 'Private note' });
+        expect(note).toHaveAccessibleDescription('Only you see this. It never goes to GitHub.');
+
+        // Leaving it unchanged saves nothing.
+        await user.click(note);
+        await user.tab();
+        expect(savePlan).not.toHaveBeenCalled();
+
+        await user.type(note, 'Check the MQTT reconnect');
+        expect(savePlan).not.toHaveBeenCalled();
+        await user.tab();
+        expect(savePlan).toHaveBeenCalledWith(11, { column: 'Inbox', priority: 'Normal', note: 'Check the MQTT reconnect' });
+    });
+
+    it('a note saved on blur and a column changed right after both stick', async () => {
+        const user = userEvent.setup();
+        const answers: ((p: Plan) => void)[] = [];
+        vi.mocked(savePlan).mockImplementation(
+            () =>
+                new Promise((resolve) => {
+                    answers.push(resolve);
+                }),
+        );
+        render(<Harness />);
+        await user.type(await screen.findByRole('textbox', { name: 'Private note' }), 'Ask for logs');
+        // Choosing the column blurs the note, so its save starts first.
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Column' }), 'Next');
+        expect(savePlan).toHaveBeenCalledTimes(1);
+        expect(savePlan).toHaveBeenLastCalledWith(11, { column: 'Inbox', priority: 'Normal', note: 'Ask for logs' });
+
+        answers[0]({ ...plan, note: 'Ask for logs' });
+        await waitFor(() => expect(savePlan).toHaveBeenCalledTimes(2));
+        expect(savePlan).toHaveBeenLastCalledWith(11, { column: 'Next', priority: 'Normal', note: 'Ask for logs' });
+        // The older answer never puts the old column back.
+        expect(screen.getByRole('combobox', { name: 'Column' })).toHaveValue('Next');
+
+        answers[1]({ ...plan, column: 'Next', note: 'Ask for logs' });
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'Column' })).toHaveValue('Next'));
+        expect(savePlan).toHaveBeenCalledTimes(2);
+    });
+
+    it('an unsent reply is kept for the sign-in round trip and cleared once posted', async () => {
+        const user = userEvent.setup();
+        const first = render(<Harness />);
+        await user.type(await screen.findByRole('textbox', { name: 'Reply on GitHub' }), 'Half written');
+        first.unmount();
+
+        render(<Harness />);
+        const reply = await screen.findByRole('textbox', { name: 'Reply on GitHub' });
+        expect(reply).toHaveValue('Half written');
+
+        vi.mocked(postComment).mockResolvedValue({ id: 901, authorLogin: 'sondresjolyst', authorIsBot: false, body: 'Half written', createdAt: new Date().toISOString() });
+        await user.click(screen.getByRole('button', { name: 'Comment' }));
+        await waitFor(() => expect(reply).toHaveValue(''));
+        expect(sessionStorage.length).toBe(0);
+    });
+
+    it('a failed save falls back to the plan the server holds', async () => {
+        const user = userEvent.setup();
+        let answerFirst: (p: Plan) => void = () => {};
+        vi.mocked(savePlan)
+            .mockReturnValueOnce(
+                new Promise((resolve) => {
+                    answerFirst = resolve;
+                }),
+            )
+            .mockRejectedValueOnce(coded('githubUnavailable'));
+        render(<Harness />);
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Priority' }), 'High');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Column' }), 'Next');
+
+        answerFirst({ ...plan, priority: 'High' });
+        await waitFor(() => expect(savePlan).toHaveBeenCalledTimes(2));
+        expect(await screen.findByRole('alert')).toBeInTheDocument();
+        expect(screen.getByRole('combobox', { name: 'Priority' })).toHaveValue('High');
+        expect(screen.getByRole('combobox', { name: 'Column' })).toHaveValue('Inbox');
+    });
+
+    it('a plan conflict reloads the issue and saves once more', async () => {
+        const user = userEvent.setup();
+        vi.mocked(savePlan).mockRejectedValueOnce(coded('planConflict')).mockResolvedValueOnce({ ...plan, priority: 'High' });
+        render(<Harness />);
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Priority' }), 'High');
+
+        await waitFor(() => expect(savePlan).toHaveBeenCalledTimes(2));
+        expect(getIssue).toHaveBeenCalledTimes(2);
+        expect(savePlan).toHaveBeenLastCalledWith(11, { column: 'Inbox', priority: 'High', note: null });
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'Priority' })).toHaveValue('High'));
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('comment posts and appears in the thread', async () => {
+        const user = userEvent.setup();
+        let answer: (c: IssueComment) => void = () => {};
+        vi.mocked(postComment).mockReturnValue(
+            new Promise((resolve) => {
+                answer = resolve;
+            }),
+        );
+        render(<Harness />);
+        const reply = await screen.findByRole('textbox', { name: 'Reply on GitHub' });
+        await user.type(reply, 'Fixed in **3.2.1**.');
+        await user.click(screen.getByRole('button', { name: 'Comment' }));
+
+        expect(postComment).toHaveBeenCalledWith(11, 'Fixed in **3.2.1**.');
+        // Nothing shows in the thread until GitHub has answered.
+        expect(screen.getByRole('button', { name: 'Posting...' })).toBeDisabled();
+        expect(screen.queryByText('3.2.1')).toBeNull();
+
+        answer({ id: 900, authorLogin: 'sondresjolyst', authorIsBot: false, body: 'Fixed in **3.2.1**.', createdAt: new Date().toISOString() });
+        const thread = await screen.findByRole('list', { name: 'Comments' });
+        expect(within(thread).getByText('3.2.1').tagName).toBe('STRONG');
+        expect(within(thread).getByText('sondresjolyst')).toBeInTheDocument();
+        expect(reply).toHaveValue('');
+    });
+
+    it('close shows the answer from github, not a guess', async () => {
+        const user = userEvent.setup();
+        let answer: (d: IssueDetail) => void = () => {};
+        vi.mocked(setIssueState).mockReturnValue(
+            new Promise((resolve) => {
+                answer = resolve;
+            }),
+        );
+        render(<Harness />);
+        await user.click(await screen.findByRole('button', { name: 'Close issue' }));
+        expect(setIssueState).toHaveBeenCalledWith(11, 'Closed');
+        expect(screen.getByRole('button', { name: 'Closing...' })).toBeDisabled();
+        expect(screen.getByText('Open', { selector: 'span' })).toBeInTheDocument();
+
+        answer(issue({ state: 'Closed', plan: { ...plan, column: 'Done', previousColumn: 'Inbox' } }));
+        expect(await screen.findByRole('button', { name: 'Reopen issue' })).toBeEnabled();
+        expect(screen.getByText('Closed', { selector: 'span' })).toBeInTheDocument();
+        expect(screen.getByRole('combobox', { name: 'Column' })).toHaveValue('Done');
+    });
+
+    it('edits labels', async () => {
+        const user = userEvent.setup();
+        vi.mocked(setIssueLabels).mockResolvedValue(
+            issue({ labels: [{ name: 'bug', color: 'd73a4a' }, { name: 'customer', color: '5319e7' }] }),
+        );
+        render(<Harness />);
+        await user.click(await screen.findByRole('button', { name: 'Edit labels' }));
+        expect(getRepoLabels).toHaveBeenCalledWith(1);
+        await user.click(await screen.findByRole('checkbox', { name: 'customer' }));
+        await user.click(screen.getByRole('button', { name: 'Save labels' }));
+        expect(setIssueLabels).toHaveBeenCalledWith(11, ['bug', 'customer']);
+        await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'customer' })).toBeNull());
+        expect(screen.getByText('customer')).toBeInTheDocument();
+    });
+});

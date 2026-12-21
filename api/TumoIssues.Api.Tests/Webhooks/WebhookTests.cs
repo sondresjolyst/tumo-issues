@@ -1,0 +1,503 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using TumoIssues.Api.Models;
+using TumoIssues.Api.Sync;
+using TumoIssues.Api.Tests.Fakes;
+using TumoIssues.Api.Tests.Infrastructure;
+using Xunit;
+
+namespace TumoIssues.Api.Tests.Webhooks;
+
+public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>, IAsyncLifetime
+{
+    private const long RepositoryId = 700001;
+    private const long IssueId = 3100000042;
+    private const long BotId = 29139614;
+    private const long CustomerId = 5005;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.ExecuteSqlRawAsync(
+            "TRUNCATE \"Repositories\", \"Issues\", \"Comments\", \"InboxEntries\", \"PlanItems\", \"SyncStates\", \"WebhookDeliveries\" CASCADE",
+            Ct);
+        var queue = factory.Services.GetRequiredService<SyncQueue>();
+        while (queue.Reader.TryRead(out _))
+        {
+        }
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    private static string Payload(string file, Action<JsonNode>? edit = null)
+    {
+        var node = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Webhooks", "Payloads", file)))!;
+        edit?.Invoke(node);
+        return node.ToJsonString();
+    }
+
+    private static string Sign(string body, string secret = ApiFactory.WebhookSecret) =>
+        "sha256=" + Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(body)));
+
+    private Task<HttpResponseMessage> PostAsync(string file, Action<JsonNode>? edit = null, Guid? delivery = null, string? signature = null) =>
+        PostBodyAsync(factory.CreateClient(), Path.GetFileNameWithoutExtension(file).Split('-')[0], Payload(file, edit), delivery, signature);
+
+    private static async Task<HttpResponseMessage> PostBodyAsync(HttpClient client, string eventName, string body, Guid? delivery = null, string? signature = null)
+    {
+        using (client)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/github/webhook")
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            };
+            request.Headers.Add("X-GitHub-Event", eventName);
+            request.Headers.Add("X-GitHub-Delivery", (delivery ?? Guid.NewGuid()).ToString());
+            request.Headers.Add("X-Hub-Signature-256", signature ?? Sign(body));
+            return await client.SendAsync(request, Ct);
+        }
+    }
+
+    private async Task<T> QueryAsync<T>(Func<AppDbContext, Task<T>> query)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        return await query(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+    }
+
+    private static void SetUser(JsonNode user, long id, string login, string type = "User")
+    {
+        user["id"] = id;
+        user["login"] = login;
+        user["type"] = type;
+    }
+
+    [Theory]
+    [InlineData("sha256=0000000000000000000000000000000000000000000000000000000000000000")]
+    [InlineData("sha256=not-hex")]
+    [InlineData("")]
+    public async Task Bad_signature_is_refused_and_nothing_is_stored(string signature)
+    {
+        var response = await PostAsync("issues-opened.json", signature: signature);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal(0, await QueryAsync(db => db.Issues.CountAsync(Ct)));
+        Assert.Equal(0, await QueryAsync(db => db.Repositories.CountAsync(Ct)));
+        Assert.Equal(0, await QueryAsync(db => db.WebhookDeliveries.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Body_signed_with_another_secret_is_refused()
+    {
+        var body = Payload("issues-opened.json");
+
+        var response = await PostBodyAsync(factory.CreateClient(), "issues", body, signature: Sign(body, "another-secret"));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal(0, await QueryAsync(db => db.Issues.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Unset_secret_refuses_a_body_signed_with_an_empty_key()
+    {
+        await using var unset = factory.WithWebHostBuilder(b => b.UseSetting("GitHub:WebhookSecret", ""));
+        var body = Payload("issues-opened.json");
+
+        var response = await PostBodyAsync(unset.CreateClient(), "issues", body, signature: Sign(body, ""));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal(0, await QueryAsync(db => db.Issues.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Replayed_delivery_changes_nothing()
+    {
+        var delivery = Guid.NewGuid();
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync("issues-opened.json", delivery: delivery)).StatusCode);
+
+        var replay = await PostAsync("issues-opened.json", p => p["issue"]!["title"] = "Changed in the replay", delivery);
+
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        var issue = await QueryAsync(db => db.Issues.SingleAsync(Ct));
+        Assert.Equal("Sensor shows no humidity after update", issue.Title);
+        Assert.Equal(1, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
+        Assert.Equal(1, await QueryAsync(db => db.WebhookDeliveries.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Issue_opened_by_a_customer_creates_an_inbox_entry_and_a_plan_item()
+    {
+        var response = await PostAsync("issues-opened.json");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var repository = await QueryAsync(db => db.Repositories.SingleAsync(Ct));
+        Assert.Equal("owner/garge-app", repository.FullName);
+        var issue = await QueryAsync(db => db.Issues.SingleAsync(Ct));
+        Assert.Equal(IssueId, issue.Id);
+        Assert.Equal(RepositoryId, issue.RepositoryId);
+        Assert.Equal(["bug"], issue.Labels.Select(l => l.Name));
+        Assert.Equal(issue.CreatedAt, issue.LastOtherActivityAt);
+        Assert.Null(issue.LastOwnerReplyAt);
+        var entry = await QueryAsync(db => db.InboxEntries.SingleAsync(Ct));
+        Assert.Equal((IssueId, (long?)null, InboxKind.IssueOpened, CustomerId, false), (entry.IssueId, entry.CommentId, entry.Kind, entry.ActorId, entry.ActorIsBot));
+        var plan = await QueryAsync(db => db.PlanItems.SingleAsync(Ct));
+        Assert.Equal(("Inbox", Priority.Normal), (plan.Column, plan.Priority));
+        var sync = await QueryAsync(db => db.SyncStates.SingleAsync(Ct));
+        Assert.Equal(RepositoryId, sync.RepositoryId);
+        Assert.NotNull(sync.LastWebhookAt);
+    }
+
+    [Fact]
+    public async Task Same_issue_and_comment_under_new_deliveries_create_no_second_inbox_entry()
+    {
+        await PostAsync("issues-opened.json");
+        await PostAsync("issue_comment-created.json");
+
+        await PostAsync("issues-opened.json");
+        await PostAsync("issue_comment-created.json");
+
+        Assert.Equal(2, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
+        Assert.Equal(1, await QueryAsync(db => db.Comments.CountAsync(Ct)));
+        Assert.Equal(1, await QueryAsync(db => db.PlanItems.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Issue_opened_by_the_owner_creates_no_inbox_entry()
+    {
+        var response = await PostAsync("issues-opened.json", p => SetUser(p["issue"]!["user"]!, FakeGitHub.Owner.Id, "owner"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(1, await QueryAsync(db => db.Issues.CountAsync(Ct)));
+        Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
+        Assert.Equal("Inbox", (await QueryAsync(db => db.PlanItems.SingleAsync(Ct))).Column);
+    }
+
+    [Fact]
+    public async Task Bot_comment_creates_an_inbox_entry_flagged_as_bot()
+    {
+        await PostAsync("issues-opened.json");
+
+        var response = await PostAsync("issue_comment-created-by-bot.json");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var entry = await QueryAsync(db => db.InboxEntries.SingleAsync(e => e.CommentId != null, Ct));
+        Assert.Equal((InboxKind.CommentCreated, BotId, "renovate[bot]", true), (entry.Kind, entry.ActorId, entry.ActorLogin, entry.ActorIsBot));
+        var comment = await QueryAsync(db => db.Comments.SingleAsync(Ct));
+        Assert.True(comment.AuthorIsBot);
+        var issue = await QueryAsync(db => db.Issues.SingleAsync(Ct));
+        Assert.Equal(issue.CreatedAt, issue.LastOtherActivityAt);
+    }
+
+    [Fact]
+    public async Task Comment_on_a_pull_request_creates_no_inbox_entry()
+    {
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync("pull_request-opened.json")).StatusCode);
+
+        var response = await PostAsync("issue_comment-created-on-pull-request.json");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var pull = await QueryAsync(db => db.Issues.SingleAsync(Ct));
+        Assert.True(pull.IsPullRequest);
+        Assert.Equal(43, pull.Number);
+        Assert.Equal(pull.Id, (await QueryAsync(db => db.Comments.SingleAsync(Ct))).IssueId);
+        Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
+        Assert.Equal(0, await QueryAsync(db => db.PlanItems.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Owner_comment_sets_the_last_owner_reply()
+    {
+        await PostAsync("issues-opened.json");
+
+        var response = await PostAsync("issue_comment-created-by-owner.json");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var issue = await QueryAsync(db => db.Issues.SingleAsync(Ct));
+        Assert.Equal(new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero), issue.LastOwnerReplyAt);
+        Assert.Equal(issue.CreatedAt, issue.LastOtherActivityAt);
+        Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(e => e.CommentId != null, Ct)));
+    }
+
+    [Fact]
+    public async Task Customer_comment_moves_the_last_other_activity()
+    {
+        await PostAsync("issues-opened.json");
+
+        await PostAsync("issue_comment-created.json");
+
+        var issue = await QueryAsync(db => db.Issues.SingleAsync(Ct));
+        Assert.Equal(new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero), issue.LastOtherActivityAt);
+        Assert.Equal(1, await QueryAsync(db => db.InboxEntries.CountAsync(e => e.CommentId == 2600000001, Ct)));
+    }
+
+    [Fact]
+    public async Task Deleted_comment_moves_the_last_activity_back()
+    {
+        await PostAsync("issues-opened.json");
+        await PostAsync("issue_comment-created.json");
+        await PostAsync("issue_comment-created-by-owner.json", p => p["comment"]!["id"] = 2600000002);
+        var before = await QueryAsync(db => db.Issues.SingleAsync(Ct));
+        Assert.Equal(new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero), before.LastOtherActivityAt);
+
+        await PostAsync("issue_comment-created.json", p => p["action"] = "deleted");
+        var afterCustomer = await QueryAsync(db => db.Issues.SingleAsync(Ct));
+        Assert.Equal(afterCustomer.CreatedAt, afterCustomer.LastOtherActivityAt);
+        Assert.Equal(before.LastOwnerReplyAt, afterCustomer.LastOwnerReplyAt);
+
+        await PostAsync("issue_comment-created-by-owner.json", p =>
+        {
+            p["action"] = "deleted";
+            p["comment"]!["id"] = 2600000002;
+        });
+        var afterOwner = await QueryAsync(db => db.Issues.SingleAsync(Ct));
+        Assert.Equal(0, await QueryAsync(db => db.Comments.CountAsync(Ct)));
+        Assert.Null(afterOwner.LastOwnerReplyAt);
+    }
+
+    [Fact]
+    public async Task Closing_moves_to_done_and_reopening_restores_the_column()
+    {
+        await PostAsync("issues-opened.json");
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.PlanItems.SingleAsync(Ct)).Column = "Doing";
+            await db.SaveChangesAsync(Ct);
+        }
+
+        await PostAsync("issues-closed.json");
+        var closed = await QueryAsync(db => db.PlanItems.SingleAsync(Ct));
+        Assert.Equal(("Done", "Doing"), (closed.Column, closed.PreviousColumn));
+        Assert.Equal(IssueState.Closed, (await QueryAsync(db => db.Issues.SingleAsync(Ct))).State);
+
+        await PostAsync("issues-reopened.json");
+        var reopened = await QueryAsync(db => db.PlanItems.SingleAsync(Ct));
+        Assert.Equal("Doing", reopened.Column);
+        Assert.Equal(IssueState.Open, (await QueryAsync(db => db.Issues.SingleAsync(Ct))).State);
+    }
+
+    [Fact]
+    public async Task Older_delivery_does_not_overwrite_newer_data()
+    {
+        await PostAsync("issues-opened.json");
+        await PostAsync("issues-closed.json");
+
+        var late = await PostAsync("issues-opened.json", p =>
+        {
+            p["action"] = "edited";
+            p["issue"]!["title"] = "Old title from a late delivery";
+            p["issue"]!["updated_at"] = "2026-12-20T10:30:00Z";
+        });
+
+        Assert.Equal(HttpStatusCode.OK, late.StatusCode);
+        var issue = await QueryAsync(db => db.Issues.SingleAsync(Ct));
+        Assert.Equal(IssueState.Closed, issue.State);
+        Assert.Equal("Sensor shows no humidity after update", issue.Title);
+        Assert.Equal("Done", (await QueryAsync(db => db.PlanItems.SingleAsync(Ct))).Column);
+    }
+
+    [Theory]
+    [InlineData("issues-deleted.json")]
+    [InlineData("issues-transferred.json")]
+    public async Task Transferred_or_deleted_issue_leaves_with_its_inbox_entries(string file)
+    {
+        await PostAsync("issues-opened.json");
+        await PostAsync("issue_comment-created.json");
+        Assert.Equal(2, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
+
+        var response = await PostAsync(file);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(0, await QueryAsync(db => db.Issues.CountAsync(i => i.Id == IssueId, Ct)));
+        Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
+        Assert.Equal(0, await QueryAsync(db => db.Comments.CountAsync(Ct)));
+        Assert.Equal(0, await QueryAsync(db => db.PlanItems.CountAsync(Ct)));
+        Assert.Equal(1, await QueryAsync(db => db.Repositories.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Renamed_label_is_renamed_on_stored_issues()
+    {
+        await PostAsync("issues-opened.json");
+
+        var response = await PostAsync("label-edited.json");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var issue = await QueryAsync(db => db.Issues.SingleAsync(Ct));
+        Assert.Equal([("defect", "b60205")], issue.Labels.Select(l => (l.Name, l.Color)));
+    }
+
+    [Fact]
+    public async Task Deleted_label_is_removed_from_stored_issues()
+    {
+        await PostAsync("issues-opened.json");
+
+        var response = await PostAsync("label-edited.json", p =>
+        {
+            p["action"] = "deleted";
+            p["label"]!["name"] = "bug";
+            p.AsObject().Remove("changes");
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty((await QueryAsync(db => db.Issues.SingleAsync(Ct))).Labels);
+    }
+
+    [Theory]
+    [InlineData("installation_repositories-removed.json")]
+    [InlineData("repository-deleted.json")]
+    public async Task Removed_repository_is_marked_removed(string file)
+    {
+        await PostAsync("issues-opened.json");
+
+        var response = await PostAsync(file);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var repository = await QueryAsync(db => db.Repositories.SingleAsync(Ct));
+        Assert.NotNull(repository.RemovedAt);
+        Assert.Equal(1, await QueryAsync(db => db.PlanItems.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Added_repository_is_stored_and_queued_for_a_first_sync()
+    {
+        await PostAsync("issues-opened.json");
+        await PostAsync("installation_repositories-removed.json");
+
+        var response = await PostAsync("installation_repositories-added.json");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Null((await QueryAsync(db => db.Repositories.SingleAsync(Ct))).RemovedAt);
+        Assert.True(factory.Services.GetRequiredService<SyncQueue>().Reader.TryRead(out var queued));
+        Assert.Equal(RepositoryId, queued);
+    }
+
+    [Fact]
+    public async Task Event_for_a_repository_of_someone_else_is_ignored()
+    {
+        var response = await PostAsync("issues-opened.json", p => p["repository"]!["owner"]!["id"] = 9999);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(0, await QueryAsync(db => db.Issues.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Opened_after_its_comment_still_creates_the_inbox_entry()
+    {
+        await PostAsync("issue_comment-created.json");
+
+        var response = await PostAsync("issues-opened.json");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var entries = await QueryAsync(db => db.InboxEntries.OrderBy(e => e.OccurredAt).ToListAsync(Ct));
+        Assert.Equal([InboxKind.IssueOpened, InboxKind.CommentCreated], entries.Select(e => e.Kind));
+        Assert.Equal(new DateTimeOffset(2026, 12, 20, 9, 0, 0, TimeSpan.Zero), entries[0].OccurredAt);
+    }
+
+    [Fact]
+    public async Task Opened_delivered_twice_creates_one_entry()
+    {
+        await PostAsync("issues-opened.json");
+
+        var again = await PostAsync("issues-opened.json");
+
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        Assert.Equal(1, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Closing_an_unstored_issue_creates_no_inbox_entry()
+    {
+        var response = await PostAsync("issues-closed.json");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(1, await QueryAsync(db => db.Issues.CountAsync(Ct)));
+        Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Editing_an_unstored_comment_creates_no_inbox_entry()
+    {
+        var response = await PostAsync("issue_comment-created.json", p => p["action"] = "edited");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(1, await QueryAsync(db => db.Comments.CountAsync(Ct)));
+        Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Pull_request_and_its_comment_racing_store_one_row()
+    {
+        // The repository is stored first, as it is by the time two deliveries for it can race.
+        await PostAsync("issues-opened.json");
+        var race = new PullRequestStoredMeanwhile(factory.ConnectionString);
+        await using var racing = factory.WithWebHostBuilder(b => b.ConfigureServices(s =>
+            s.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(race))));
+
+        var response = await PostBodyAsync(racing.CreateClient(), "issue_comment", Payload("issue_comment-created-on-pull-request.json"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(race.Fired);
+        var pull = await QueryAsync(db => db.Issues.SingleAsync(i => i.Number == 43, Ct));
+        Assert.Equal(PullRequestStoredMeanwhile.PullRequestId, pull.Id);
+        Assert.Equal(pull.Id, (await QueryAsync(db => db.Comments.SingleAsync(Ct))).IssueId);
+    }
+
+    /// <summary>
+    /// Stores pull request 43 from another connection right before the comment delivery inserts it, as a
+    /// <c>pull_request</c> delivery handled at the same moment would. Both have missed the other's row by then.
+    /// </summary>
+    private sealed class PullRequestStoredMeanwhile(string connectionString) : SaveChangesInterceptor
+    {
+        public const long PullRequestId = 2900000043;
+
+        public bool Fired { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            var insertsPull = eventData.Context!.ChangeTracker.Entries<Issue>()
+                .Any(e => e.State == EntityState.Added && e.Entity.Number == 43);
+            if (insertsPull && !Fired)
+            {
+                Fired = true;
+                await using var other = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connectionString).Options);
+                other.Issues.Add(new Issue
+                {
+                    Id = PullRequestId,
+                    RepositoryId = RepositoryId,
+                    Number = 43,
+                    Title = "Fix humidity reading",
+                    IsPullRequest = true,
+                    AuthorId = CustomerId,
+                    AuthorLogin = "customer",
+                    CreatedAt = new DateTimeOffset(2026, 12, 20, 9, 30, 0, TimeSpan.Zero),
+                    UpdatedAt = new DateTimeOffset(2026, 12, 20, 9, 30, 0, TimeSpan.Zero),
+                    HtmlUrl = "https://github.com/owner/garge-app/pull/43",
+                    LastOtherActivityAt = new DateTimeOffset(2026, 12, 20, 9, 30, 0, TimeSpan.Zero),
+                });
+                await other.SaveChangesAsync(cancellationToken);
+            }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task Ping_is_answered_and_other_events_are_skipped()
+    {
+        Assert.Equal(HttpStatusCode.OK, (await PostAsync("ping.json")).StatusCode);
+
+        var body = Payload("issues-opened.json");
+        var other = await PostBodyAsync(factory.CreateClient(), "star", body);
+
+        Assert.Equal(HttpStatusCode.NoContent, other.StatusCode);
+        Assert.Equal(0, await QueryAsync(db => db.Issues.CountAsync(Ct)));
+    }
+}

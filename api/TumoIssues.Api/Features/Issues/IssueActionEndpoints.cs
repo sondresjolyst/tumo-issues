@@ -1,0 +1,221 @@
+using FluentValidation;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using TumoIssues.Api.GitHub;
+using TumoIssues.Api.Infrastructure;
+using TumoIssues.Api.Models;
+using TumoIssues.Api.Sync;
+
+namespace TumoIssues.Api.Features.Issues;
+
+public sealed record PlanRequest(string Column, Priority Priority, string? Note);
+
+public sealed record CommentRequest(string Body);
+
+public sealed record StateRequest(IssueState State);
+
+public sealed record LabelsRequest(string[] Labels);
+
+public sealed class PlanRequestValidator : AbstractValidator<PlanRequest>
+{
+    public const int MaxNote = 4000;
+
+    public static readonly string[] Columns = [IssueWriter.InboxColumn, "Next", "Doing", IssueWriter.DoneColumn];
+
+    public PlanRequestValidator()
+    {
+        RuleFor(r => r.Column).Must(c => c is not null && Columns.Contains(c, StringComparer.Ordinal))
+            .WithMessage("The column must be one of " + string.Join(", ", Columns) + ".");
+        RuleFor(r => r.Priority).IsInEnum();
+        RuleFor(r => r.Note).MaximumLength(MaxNote);
+    }
+}
+
+public sealed class CommentRequestValidator : AbstractValidator<CommentRequest>
+{
+    public const int MaxBody = 65536;
+
+    public CommentRequestValidator() => RuleFor(r => r.Body).NotEmpty().MaximumLength(MaxBody);
+}
+
+public sealed class StateRequestValidator : AbstractValidator<StateRequest>
+{
+    public StateRequestValidator() => RuleFor(r => r.State).IsInEnum();
+}
+
+public sealed class LabelsRequestValidator : AbstractValidator<LabelsRequest>
+{
+    public const int MaxLabels = 100;
+    public const int MaxLabelLength = 50;
+
+    public LabelsRequestValidator()
+    {
+        RuleFor(r => r.Labels).NotNull().Must(l => l is null || l.Length <= MaxLabels).WithMessage($"At most {MaxLabels} labels.");
+        RuleForEach(r => r.Labels).NotEmpty().MaximumLength(MaxLabelLength);
+    }
+}
+
+/// <summary>
+/// What the owner does to an issue. Comments, state and labels go to GitHub as the owner, and GitHub's answer is
+/// stored right away so the page shows it before the webhook arrives. The plan never leaves the app.
+/// </summary>
+public sealed partial class IssueActionEndpoints : IEndpoint
+{
+    public void Map(IEndpointRouteBuilder app)
+    {
+        app.MapPut("/api/issues/{id:long}/plan", PlanAsync).WithValidation<PlanRequest>();
+        app.MapPost("/api/issues/{id:long}/comments", CommentAsync).WithValidation<CommentRequest>();
+        app.MapPost("/api/issues/{id:long}/state", StateAsync).WithValidation<StateRequest>();
+        app.MapPut("/api/issues/{id:long}/labels", LabelsAsync).WithValidation<LabelsRequest>();
+    }
+
+    /// <summary>The issue's repository and number, null for a pull request, a deleted issue or one in a removed repository.</summary>
+    private static Task<Target?> FindTargetAsync(AppDbContext db, long id, CancellationToken ct) => (
+        from i in db.Issues
+        join r in db.Repositories on i.RepositoryId equals r.Id
+        where i.Id == id && !i.IsPullRequest && i.DeletedAt == null && r.RemovedAt == null
+        select new Target(r.Id, r.FullName, i.Number)).SingleOrDefaultAsync(ct);
+
+    private static async Task<IResult> PlanAsync(long id, PlanRequest request, AppDbContext db, CancellationToken ct)
+    {
+        if (await FindTargetAsync(db, id, ct) is null)
+            return Results.NotFound();
+
+        var plan = await db.PlanItems.SingleOrDefaultAsync(p => p.IssueId == id, ct);
+        if (plan is null)
+        {
+            plan = new PlanItem { IssueId = id };
+            db.PlanItems.Add(plan);
+        }
+        if (plan.Column != request.Column)
+            plan.PreviousColumn = null;
+        plan.Column = request.Column;
+        plan.Priority = request.Priority;
+        plan.Note = string.IsNullOrEmpty(request.Note) ? null : request.Note;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (ex is DbUpdateConcurrencyException || UniqueViolationRetry.ConstraintOf(ex) is not null)
+        {
+            // The plan changed meanwhile, or its first save raced with the sync adding the same plan, so the owner saves again.
+            return Results.Json(new { code = "planConflict" }, statusCode: StatusCodes.Status409Conflict);
+        }
+        return Results.Ok(new PlanDto(plan.Column, plan.PreviousColumn, plan.Priority, plan.Note, plan.Rank));
+    }
+
+    private static async Task<IResult> CommentAsync(
+        long id, CommentRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
+        ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+    {
+        if (await FindTargetAsync(db, id, ct) is not { } target)
+            return Results.NotFound();
+        GhComment comment;
+        try
+        {
+            comment = await github.CommentAsync(target.FullName, target.Number, request.Body, ct);
+        }
+        catch (Exception ex) when (ToResult(ex) is { } result)
+        {
+            return result;
+        }
+
+        try
+        {
+            await db.RetryOnUniqueViolationAsync(async () => await writer.UpsertCommentAsync(comment, id, createInbox: false, ct));
+            var stored = await db.Comments
+                .Where(c => c.Id == comment.Id)
+                .Select(c => new CommentDto(c.Id, c.AuthorLogin, c.AuthorIsBot, c.Body, c.CreatedAt))
+                .SingleAsync(ct);
+            return Results.Json(stored, statusCode: StatusCodes.Status201Created);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // GitHub's own answer is the comment, so the shape stays the same when the store failed.
+            var answered = Results.Json(
+                new CommentDto(comment.Id, comment.User?.Login ?? "ghost", string.Equals(comment.User?.Type, "Bot", StringComparison.Ordinal), comment.Body ?? "", comment.CreatedAt),
+                statusCode: StatusCodes.Status201Created);
+            return await AfterLocalFailureAsync(ex, id, db, logger, _ => answered, ct);
+        }
+    }
+
+    private static async Task<IResult> StateAsync(
+        long id, StateRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
+        ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+    {
+        if (await FindTargetAsync(db, id, ct) is not { } target)
+            return Results.NotFound();
+        GhIssue issue;
+        try
+        {
+            issue = await github.SetStateAsync(target.FullName, target.Number, request.State, ct);
+        }
+        catch (Exception ex) when (ToResult(ex) is { } result)
+        {
+            return result;
+        }
+        return await StoreAndReadAsync(issue, target, id, db, writer, logger, ct);
+    }
+
+    private static async Task<IResult> LabelsAsync(
+        long id, LabelsRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
+        ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+    {
+        if (await FindTargetAsync(db, id, ct) is not { } target)
+            return Results.NotFound();
+        GhIssue issue;
+        try
+        {
+            issue = await github.SetLabelsAsync(target.FullName, target.Number, request.Labels, ct);
+        }
+        catch (Exception ex) when (ToResult(ex) is { } result)
+        {
+            return result;
+        }
+        return await StoreAndReadAsync(issue, target, id, db, writer, logger, ct);
+    }
+
+    private static async Task<IResult> StoreAndReadAsync(
+        GhIssue issue, Target target, long id, AppDbContext db, IssueWriter writer, ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+    {
+        try
+        {
+            await db.RetryOnUniqueViolationAsync(async () => await writer.UpsertIssueAsync(issue, target.RepositoryId, createInbox: false, ct));
+            return await IssueEndpoints.LoadDetailAsync(db, id, ct) is { } detail ? Results.Ok(detail) : Results.NotFound();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return await AfterLocalFailureAsync(ex, id, db, logger, detail => Results.Ok(detail), ct);
+        }
+    }
+
+    /// <summary>
+    /// GitHub took the action but the local write failed, for example because a webhook removed the issue at the same
+    /// moment. The webhook or the sync brings the rest up to date, so the answer is built from the stored issue, or is 404 when it is gone.
+    /// </summary>
+    private static async Task<IResult> AfterLocalFailureAsync(
+        Exception failure, long id, AppDbContext db, ILogger<IssueActionEndpoints> logger, Func<IssueDetailDto, IResult> answer, CancellationToken ct)
+    {
+        LogLocalWriteFailed(logger, failure.GetType().Name);
+        db.ChangeTracker.Clear();
+        return await IssueEndpoints.LoadDetailAsync(db, id, ct) is { } detail
+            ? answer(detail)
+            : Results.Json(new { code = "issueGone" }, statusCode: StatusCodes.Status404NotFound);
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "GitHub took an owner action but the local write failed with {ExceptionType}")]
+    private static partial void LogLocalWriteFailed(ILogger logger, string exceptionType);
+
+    /// <summary>The answer for a failure of the GitHub call, or null for any other exception.</summary>
+    private static IResult? ToResult(Exception ex) => ex switch
+    {
+        GitHubSignInNeededException => Results.Json(new { code = "githubSignInNeeded" }, statusCode: StatusCodes.Status409Conflict),
+        GitHubUnavailableException => Results.Json(new { code = "githubUnavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable),
+        GitHubNotFoundException => Results.NotFound(),
+        GitHubForbiddenException => Results.Json(new { code = "githubForbidden" }, statusCode: StatusCodes.Status403Forbidden),
+        GitHubRejectedException => Results.Json(new { code = "githubRejected" }, statusCode: StatusCodes.Status422UnprocessableEntity),
+        _ => null,
+    };
+
+    private sealed record Target(long RepositoryId, string FullName, int Number);
+}
