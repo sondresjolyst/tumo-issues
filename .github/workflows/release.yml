@@ -1,0 +1,133 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      api_released: ${{ steps.release.outputs['api--release_created'] }}
+      api_version: ${{ steps.release.outputs['api--version'] }}
+      app_released: ${{ steps.release.outputs['app--release_created'] }}
+      app_version: ${{ steps.release.outputs['app--version'] }}
+    steps:
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  api-image:
+    name: API image
+    needs: release-please
+    if: needs.release-please.outputs.api_released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: api
+          push: true
+          tags: |
+            ghcr.io/sondresjolyst/tumo-issues-api:${{ needs.release-please.outputs.api_version }}
+            ghcr.io/sondresjolyst/tumo-issues-api:v${{ needs.release-please.outputs.api_version }}
+            ghcr.io/sondresjolyst/tumo-issues-api:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.release-please.outputs.api_version }}
+
+  app-image:
+    name: App image
+    needs: release-please
+    if: needs.release-please.outputs.app_released == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: app
+          push: true
+          build-args: |
+            NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL }}
+            NEXT_PUBLIC_GITHUB_CLIENT_ID=${{ vars.NEXT_PUBLIC_GITHUB_CLIENT_ID }}
+            NEXT_PUBLIC_MONITOR_URL=${{ vars.NEXT_PUBLIC_MONITOR_URL }}
+          tags: |
+            ghcr.io/sondresjolyst/tumo-issues-app:${{ needs.release-please.outputs.app_version }}
+            ghcr.io/sondresjolyst/tumo-issues-app:v${{ needs.release-please.outputs.app_version }}
+            ghcr.io/sondresjolyst/tumo-issues-app:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.release-please.outputs.app_version }}
+
+  update-api-chart:
+    name: Update API chart
+    needs: [release-please, api-image]
+    permissions:
+      contents: read
+    uses: sondresjolyst/tumogroup-charts/.github/workflows/update-chart.yml@main
+    secrets:
+      CHARTS_PAT: ${{ secrets.CHARTS_PAT }}
+    with:
+      chart_name: tumo-issues-api
+      tag: v${{ needs.release-please.outputs.api_version }}
+
+  update-app-chart:
+    name: Update app chart
+    needs: [release-please, app-image]
+    permissions:
+      contents: read
+    uses: sondresjolyst/tumogroup-charts/.github/workflows/update-chart.yml@main
+    secrets:
+      CHARTS_PAT: ${{ secrets.CHARTS_PAT }}
+    with:
+      chart_name: tumo-issues-app
+      tag: v${{ needs.release-please.outputs.app_version }}

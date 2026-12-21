@@ -1,0 +1,107 @@
+// The API's JSON shapes. Names are camelCase and enums are their C# names as strings.
+
+export type InboxKind = 'IssueOpened' | 'CommentCreated';
+export type IssueState = 'Open' | 'Closed';
+export type Priority = 'High' | 'Normal' | 'Low';
+export type InboxShow = 'all' | 'issues' | 'comments';
+
+export const COLUMNS = ['Inbox', 'Next', 'Doing', 'Done'] as const;
+export const PRIORITIES: readonly Priority[] = ['High', 'Normal', 'Low'];
+
+export interface IssueLabel {
+    name: string;
+    color: string;
+}
+
+export interface InboxItem {
+    id: number;
+    issueId: number;
+    repoName: string;
+    number: number;
+    title: string;
+    kind: InboxKind;
+    actorLogin: string;
+    actorIsBot: boolean;
+    actorIsFirstTime: boolean;
+    excerpt: string | null;
+    labels: IssueLabel[];
+    occurredAt: string;
+    triaged: boolean;
+}
+
+export interface InboxPage {
+    items: InboxItem[];
+    untriagedCount: number;
+    repoCount: number;
+    page: number;
+    pageSize: number;
+    total: number;
+}
+
+export interface IssueComment {
+    id: number;
+    authorLogin: string;
+    authorIsBot: boolean;
+    body: string;
+    createdAt: string;
+}
+
+export interface Plan {
+    column: string;
+    previousColumn: string | null;
+    priority: Priority;
+    note: string | null;
+    rank: string;
+}
+
+export interface IssueDetail {
+    id: number;
+    repositoryId: number;
+    repoName: string;
+    number: number;
+    title: string;
+    body: string;
+    state: IssueState;
+    authorLogin: string;
+    authorIsBot: boolean;
+    createdAt: string;
+    htmlUrl: string;
+    labels: IssueLabel[];
+    comments: IssueComment[];
+    plan: Plan | null;
+}
+
+export interface PlanRequest {
+    column: string;
+    priority: Priority;
+    note: string | null;
+}
+
+export interface RepoRow {
+    id: number;
+    name: string;
+    private: boolean;
+    open: number;
+    untriaged: number;
+    noReply: number;
+    oldestOpenNumber: number | null;
+    oldestOpenDays: number | null;
+    lastActivityAt: string | null;
+}
+
+export interface RepoTotals {
+    open: number;
+    untriaged: number;
+    waitingOnReply: number;
+    repos: number;
+}
+
+export interface RepoList {
+    totals: RepoTotals;
+    rows: RepoRow[];
+}
+
+export interface SyncStatusDto {
+    lastWebhookAt: string | null;
+    lastCatchUpAt: string | null;
+}

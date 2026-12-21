@@ -1,0 +1,57 @@
+{
+  "action": "edited",
+  "label": {
+    "id": 9001,
+    "node_id": "LA_kwDOAAqtYc8AAAABIx",
+    "url": "https://api.github.com/repos/owner/garge-app/labels/defect",
+    "name": "defect",
+    "color": "b60205",
+    "default": true,
+    "description": "Something is not working"
+  },
+  "changes": {
+    "name": {
+      "from": "bug"
+    },
+    "color": {
+      "from": "d73a4a"
+    }
+  },
+  "repository": {
+    "id": 700001,
+    "node_id": "R_kgDOAAqtYQ",
+    "name": "garge-app",
+    "full_name": "owner/garge-app",
+    "private": false,
+    "owner": {
+      "login": "owner",
+      "id": 1001,
+      "node_id": "U_kgDOAAAD6Q",
+      "type": "User",
+      "site_admin": false
+    },
+    "html_url": "https://github.com/owner/garge-app",
+    "description": "Garage sensors",
+    "fork": false,
+    "url": "https://api.github.com/repos/owner/garge-app",
+    "created_at": "2025-03-01T10:00:00Z",
+    "updated_at": "2026-12-01T10:00:00Z",
+    "pushed_at": "2026-12-19T10:00:00Z",
+    "archived": false,
+    "disabled": false,
+    "visibility": "public",
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "owner",
+    "id": 1001,
+    "node_id": "U_kgDOAAAD6Q",
+    "avatar_url": "https://avatars.githubusercontent.com/u/1001?v=4",
+    "type": "User",
+    "site_admin": false
+  },
+  "installation": {
+    "id": 77,
+    "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNzc="
+  }
+}

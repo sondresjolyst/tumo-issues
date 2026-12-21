@@ -1,0 +1,30 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { defineConfig } from '@playwright/test';
+
+// The suites live in ../e2e and run through e2e/run.mjs, which starts the API, the app and the fake GitHub.
+const stateFile = process.env.E2E_STATE_FILE ?? join(tmpdir(), 'tumo-issues-e2e-state.json');
+
+export default defineConfig({
+    testDir: '../e2e',
+    outputDir: process.env.E2E_OUTPUT_DIR ?? join(tmpdir(), 'tumo-issues-playwright'),
+    reporter: 'list',
+    workers: 1,
+    retries: 0,
+    timeout: 60_000,
+    globalTimeout: 180_000,
+    expect: { timeout: 10_000 },
+    use: {
+        baseURL: process.env.E2E_BASE_URL,
+        viewport: { width: 1280, height: 900 },
+        actionTimeout: 10_000,
+        navigationTimeout: 30_000,
+    },
+    // The suites share one database, so they run one after another in this order.
+    projects: [
+        { name: 'signin', testMatch: /signin\.spec\.ts/ },
+        { name: 'repos', testMatch: /repos\.spec\.ts/, dependencies: ['signin'], use: { storageState: stateFile } },
+        { name: 'inbox', testMatch: /inbox\.spec\.ts/, dependencies: ['repos'], use: { storageState: stateFile } },
+        { name: 'panel', testMatch: /panel\.spec\.ts/, dependencies: ['inbox'], use: { storageState: stateFile } },
+    ],
+});

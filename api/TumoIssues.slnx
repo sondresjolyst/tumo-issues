@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="TumoIssues.Api/TumoIssues.Api.csproj" />
+  <Project Path="TumoIssues.Api.Tests/TumoIssues.Api.Tests.csproj" />
+</Solution>

@@ -1,0 +1,82 @@
+import pg from 'pg';
+import { expect, shoot, signIn, test } from './fixtures';
+import { recordedWrites } from './webhook';
+
+test.describe.configure({ mode: 'serial' });
+
+test('comment, close, reopen and labels go to GitHub as the owner', async ({ page }) => {
+    const before = (await recordedWrites()).length;
+    await page.goto('/?issue=9101');
+    const panel = page.getByRole('region', { name: 'Issue alpha #1' });
+    await expect(panel.getByRole('heading', { name: 'The export button does nothing' })).toBeVisible();
+    await shoot(page, 'issue-panel');
+
+    const reply = panel.getByRole('textbox', { name: 'Reply on GitHub' });
+    await reply.fill('Thanks, a fix is on the way.');
+    await panel.getByRole('button', { name: 'Comment', exact: true }).click();
+    await expect(panel.getByRole('list', { name: 'Comments' })).toContainText('Thanks, a fix is on the way.');
+    await expect(reply).toHaveValue('');
+
+    await panel.getByRole('button', { name: 'Close issue' }).click();
+    await expect(panel.getByRole('button', { name: 'Reopen issue' })).toBeVisible();
+    await expect(panel.getByText('Closed', { exact: true })).toBeVisible();
+    await panel.getByRole('button', { name: 'Reopen issue' }).click();
+    await expect(panel.getByRole('button', { name: 'Close issue' })).toBeVisible();
+    await expect(panel.getByText('Open', { exact: true })).toBeVisible();
+
+    await panel.getByRole('button', { name: 'Edit labels' }).click();
+    const editor = panel.getByRole('group', { name: 'Labels' });
+    await editor.getByRole('checkbox', { name: 'question' }).check();
+    await shoot(page, 'issue-panel-labels');
+    await editor.getByRole('button', { name: 'Save labels' }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(panel.getByText('question', { exact: true })).toBeVisible();
+    await expect(panel.getByText('bug', { exact: true })).toBeVisible();
+
+    const writes = (await recordedWrites()).slice(before);
+    expect(writes).toEqual([
+        { method: 'POST', path: '/repos/owner/alpha/issues/1/comments', body: { body: 'Thanks, a fix is on the way.' }, login: 'owner' },
+        { method: 'PATCH', path: '/repos/owner/alpha/issues/1', body: { state: 'closed', state_reason: 'completed' }, login: 'owner' },
+        { method: 'PATCH', path: '/repos/owner/alpha/issues/1', body: { state: 'open', state_reason: 'reopened' }, login: 'owner' },
+        { method: 'PUT', path: '/repos/owner/alpha/issues/1/labels', body: { labels: ['bug', 'question'] }, login: 'owner' },
+    ]);
+});
+
+test('with the GitHub tokens gone the panel asks to sign in again', async ({ page, guard }) => {
+    // The API answers the refused comment with 409 and the code githubSignInNeeded, which the browser logs.
+    guard.allow(/status of 409 .*\/api\/issues\/9201\/comments/);
+    const db = new pg.Client({ connectionString: process.env.E2E_DATABASE_URL });
+    await db.connect();
+    try {
+        const removed = await db.query(`DELETE FROM "AspNetUserTokens" WHERE "LoginProvider" = 'GitHub'`);
+        expect(removed.rowCount).toBeGreaterThan(0);
+    } finally {
+        await db.end();
+    }
+    const before = (await recordedWrites()).length;
+
+    await page.goto('/?issue=9201');
+    const panel = page.getByRole('region', { name: 'Issue beta #1' });
+    const reply = panel.getByRole('textbox', { name: 'Reply on GitHub' });
+    await reply.fill('A fix is ready to try.');
+    await panel.getByRole('button', { name: 'Comment', exact: true }).click();
+    await expect(panel.getByText('Sign in again to act on GitHub')).toBeVisible();
+    await expect(panel.getByRole('button', { name: 'Comment', exact: true })).toBeDisabled();
+    await expect(panel.getByRole('button', { name: 'Close issue' })).toBeDisabled();
+    await expect(panel.getByRole('button', { name: 'Edit labels' })).toBeDisabled();
+    await shoot(page, 'issue-panel-sign-in-again');
+    expect((await recordedWrites()).length).toBe(before);
+
+    // Signing in again comes back to the same issue with the draft kept, and the comment goes through.
+    await panel.getByRole('link', { name: 'Sign in' }).click();
+    await expect(page).toHaveURL(/\/login\?returnTo=/);
+    await signIn(page, 'owner', page.url());
+    const back = page.getByRole('region', { name: 'Issue beta #1' });
+    await expect(back.getByRole('textbox', { name: 'Reply on GitHub' })).toHaveValue('A fix is ready to try.');
+    await back.getByRole('button', { name: 'Comment', exact: true }).click();
+    await expect(back.getByRole('list', { name: 'Comments' })).toContainText('A fix is ready to try.');
+    const writes = (await recordedWrites()).slice(before);
+    expect(writes).toEqual([
+        { method: 'POST', path: '/repos/owner/beta/issues/1/comments', body: { body: 'A fix is ready to try.' }, login: 'owner' },
+    ]);
+});
