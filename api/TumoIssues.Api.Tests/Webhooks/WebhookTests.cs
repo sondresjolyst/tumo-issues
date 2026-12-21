@@ -391,6 +391,18 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Installation_deleted_does_not_request_a_full_sync()
+    {
+        var queue = factory.Services.GetRequiredService<SyncQueue>();
+        queue.TryTakeFullRunRequest();
+
+        var response = await PostAsync("installation-created.json", p => p["action"] = "deleted");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(queue.TryTakeFullRunRequest());
+    }
+
+    [Fact]
     public async Task Event_for_a_repository_of_someone_else_is_ignored()
     {
         var response = await PostAsync("issues-opened.json", p => p["repository"]!["owner"]!["id"] = 9999);

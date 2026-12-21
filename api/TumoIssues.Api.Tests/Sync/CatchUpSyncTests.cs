@@ -413,7 +413,7 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
             .ConfigureServices(s => s.AddHostedService<CatchUpService>()));
         var queue = host.Services.GetRequiredService<SyncQueue>();
 
-        // Waits for the start-up run, so the request cannot be taken for part of it.
+        // Waits until the start-up run has listed the repositories, so the request comes after that listing.
         var deadline = DateTime.UtcNow.AddSeconds(15);
         while (Volatile.Read(ref listings) < 1)
         {
