@@ -184,3 +184,23 @@ export interface BulkResult {
     outcome: BulkOutcome;
     code: string | null;
 }
+
+export interface SavedReply {
+    id: number;
+    title: string;
+    body: string;
+    updatedAt: string;
+}
+
+export interface SavedReplyRequest {
+    title: string;
+    body: string;
+}
+
+/** A bot seen on an inbox entry or as an issue author. */
+export interface Bot {
+    id: number;
+    login: string;
+    hidden: boolean;
+    lastSeenAt: string;
+}

@@ -15,18 +15,17 @@ describe('Sidebar', () => {
 
     it('disables future pages with a reason', () => {
         render(<Sidebar {...base} />);
-        for (const name of ['Rules', 'Settings']) {
-            const item = screen.getByText(name).closest('[aria-disabled]');
-            expect(item).not.toBeNull();
-            expect(item).toHaveAttribute('aria-disabled', 'true');
-            expect(item).not.toHaveAttribute('href');
-            expect(item).toHaveAttribute('tabindex', '0');
-            expect(item).toHaveAccessibleDescription('Coming soon');
-        }
+        const item = screen.getByText('Rules').closest('[aria-disabled]');
+        expect(item).not.toBeNull();
+        expect(item).toHaveAttribute('aria-disabled', 'true');
+        expect(item).not.toHaveAttribute('href');
+        expect(item).toHaveAttribute('tabindex', '0');
+        expect(item).toHaveAccessibleDescription('Coming soon');
         expect(screen.getByRole('link', { name: /Inbox/ })).toHaveAttribute('href', '/');
         expect(screen.getByRole('link', { name: 'Board' })).toHaveAttribute('href', '/board');
         expect(screen.getByRole('link', { name: 'Repos' })).toHaveAttribute('href', '/repos');
         expect(screen.getByRole('link', { name: 'Labels' })).toHaveAttribute('href', '/labels');
+        expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
     });
 
     it('search goes to the issue list with the text', async () => {

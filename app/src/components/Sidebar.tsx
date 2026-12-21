@@ -86,7 +86,7 @@ export function Sidebar({ untriagedCount, login, monitorUrl, onSignOut }: Sideba
                 <Link {...linkProps('/repos')}>Repos</Link>
                 <Link {...linkProps('/labels')}>Labels</Link>
                 <DisabledItem label="Rules" />
-                <DisabledItem label="Settings" />
+                <Link {...linkProps('/settings')}>Settings</Link>
             </div>
             {monitorUrl && (
                 <div className="flex flex-col gap-1 border-t border-gray-200 pt-4">
