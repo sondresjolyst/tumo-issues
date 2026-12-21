@@ -20,6 +20,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<PlanItem> PlanItems => Set<PlanItem>();
     public DbSet<BoardColumn> BoardColumns => Set<BoardColumn>();
     public DbSet<HiddenBot> HiddenBots => Set<HiddenBot>();
+    public DbSet<SavedReply> SavedReplies => Set<SavedReply>();
     public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
     public DbSet<SyncState> SyncStates => Set<SyncState>();
 
@@ -98,6 +99,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             e.HasKey(b => b.ActorId);
             e.Property(b => b.ActorId).ValueGeneratedNever();
         });
+
+        // A unique index on lower("Title") is added in the migration's SQL.
+        builder.Entity<SavedReply>();
 
         builder.Entity<WebhookDelivery>(e =>
         {
