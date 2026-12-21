@@ -98,6 +98,33 @@ describe('IssueListView', () => {
         expect(within(result).getByRole('listitem')).toHaveTextContent('Closed issues only move to Done.');
     });
 
+    it('a run that empties the last page goes back to the new last page', async () => {
+        let closed = false;
+        const first = Array.from({ length: 50 }, (_, i) => row(i + 1));
+        vi.mocked(listIssues).mockImplementation(async ({ page }) =>
+            page === 1
+                ? { items: first, total: closed ? 50 : 51, page: 1, pageSize: 50 }
+                : { items: closed ? [] : [row(51)], total: closed ? 50 : 51, page, pageSize: 50 },
+        );
+        vi.mocked(runBulk).mockImplementation(async () => {
+            closed = true;
+            return [{ issueId: 51, outcome: 'Done', code: null }];
+        });
+        const user = userEvent.setup();
+        render(<IssueListView />);
+        await screen.findByText('Issue 1');
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        await screen.findByText('Issue 51');
+
+        await user.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+        await user.click(screen.getByRole('button', { name: 'Close' }));
+
+        await screen.findByText('Issue 1');
+        expect(vi.mocked(listIssues).mock.lastCall?.[0].page).toBe(1);
+        expect(screen.queryByText('No issues match.')).toBeNull();
+        expect(screen.queryByRole('navigation', { name: 'Pages' })).toBeNull();
+    });
+
     it('the heading names the repo, label or search', async () => {
         render(<IssueListView />);
         expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('Issues');

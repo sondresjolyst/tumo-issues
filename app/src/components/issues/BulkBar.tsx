@@ -167,10 +167,12 @@ export function BulkBar({
 
     return (
         <div className="flex flex-col gap-2">
+            {/* On its own line, so a longer or shorter status never moves the buttons. */}
+            <p className="text-[13px] text-gray-600">
+                <span id={noneId}>{none ? 'Select issues to act on them' : `${selected} selected`}</span>
+                {running && ' · Working...'}
+            </p>
             <div className="flex flex-wrap items-center gap-2">
-                <span id={noneId} className="text-[13px] text-gray-600">
-                    {none ? 'Select issues to act on them' : `${selected} selected`}
-                </span>
                 <PickMenu
                     label="Add label"
                     noun="label"
@@ -214,7 +216,6 @@ export function BulkBar({
                 >
                     Mark triaged
                 </button>
-                {running && <span className="text-[13px] text-gray-600">Working...</span>}
             </div>
             {githubSignInNeeded && (
                 <p className="text-[13px] text-amber-800">

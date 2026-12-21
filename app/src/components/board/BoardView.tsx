@@ -22,6 +22,8 @@ import { Alert } from '@sjolystinnovation/app-kit/ui';
 import { IssuePanel } from '@/components/inbox/IssuePanel';
 import { actionErrorText, errorCode, PLAN_CONFLICT } from '@/lib/actionErrors';
 import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
+import { useEscapeClose } from '@/lib/useEscapeClose';
+import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { issueFiltersToParams, parseIssueFilters, type IssueFilters } from '@/lib/issueFilters';
 import { signInHref } from '@/lib/returnTo';
 import { getBoard, moveBoardCard } from '@/services/board';
@@ -122,29 +124,10 @@ export function BoardView() {
     }, []);
 
     // Loads now and every 30 s while the tab is visible, never during a drag.
-    useEffect(() => {
-        let timer: ReturnType<typeof setInterval> | undefined;
-        const start = () => {
-            void load(filters);
-            timer = setInterval(() => {
-                if (!dragging.current) void load(filters);
-            }, POLL_MS);
-        };
-        const stop = () => {
-            clearInterval(timer);
-            timer = undefined;
-        };
-        const onVisibility = () => {
-            stop();
-            if (document.visibilityState === 'visible') start();
-        };
-        if (document.visibilityState === 'visible') start();
-        document.addEventListener('visibilitychange', onVisibility);
-        return () => {
-            stop();
-            document.removeEventListener('visibilitychange', onVisibility);
-        };
+    const poll = useCallback(() => {
+        if (!dragging.current) void load(filters);
     }, [load, filters]);
+    useVisiblePolling(poll, POLL_MS);
 
     useEffect(() => {
         let active = true;
@@ -193,18 +176,7 @@ export function BoardView() {
         ((closed !== null ? cards.current.get(closed) : undefined) ?? headingRef.current)?.focus();
     }, [issueParam, params, replaceUrl]);
 
-    useEffect(() => {
-        if (issueParam === null) return;
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key !== 'Escape' || e.defaultPrevented) return;
-            // A reply being written stays open, the draft is not thrown away by Escape.
-            const target = e.target;
-            if (target instanceof HTMLTextAreaElement && target.hasAttribute('data-reply-box') && target.value.trim() !== '') return;
-            close();
-        };
-        document.addEventListener('keydown', onKey);
-        return () => document.removeEventListener('keydown', onKey);
-    }, [issueParam, close]);
+    useEscapeClose(issueParam !== null, close);
 
     const cardRef = useCallback((issueId: number, el: HTMLButtonElement | null) => {
         if (el) cards.current.set(issueId, el);

@@ -8,6 +8,9 @@ import { IssuePanel } from '@/components/inbox/IssuePanel';
 import type { MultiSelectOption } from '@/components/MultiSelect';
 import { GITHUB_SIGN_IN_NEEDED } from '@/lib/actionErrors';
 import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
+import { toggleIds } from '@/lib/selection';
+import { useEscapeClose } from '@/lib/useEscapeClose';
+import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { issueFiltersToParams, parseIssueFilters, type IssueFilters } from '@/lib/issueFilters';
 import { signInHref } from '@/lib/returnTo';
 import { getColumns } from '@/services/board';
@@ -84,6 +87,10 @@ export function IssueListView() {
     const [results, setResults] = useState<NamedBulkResult[] | null>(null);
     const [githubSignInNeeded, setGithubSignInNeeded] = useState(false);
 
+    // A page past the end, as after a bulk run that emptied the last page, moves to the new last page and loads it.
+    const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
+    if (data && data.page === pageNo && pageNo > pages) setPaging({ key: filterKey, page: pages });
+
     const titles = useRef(new Map<number, HTMLButtonElement>());
     const panelRef = useRef<HTMLElement>(null);
     const headingRef = useRef<HTMLHeadingElement>(null);
@@ -108,27 +115,8 @@ export function IssueListView() {
     }, []);
 
     // Loads now and every 30 s while the tab is visible.
-    useEffect(() => {
-        let timer: ReturnType<typeof setInterval> | undefined;
-        const start = () => {
-            void load(query);
-            timer = setInterval(() => void load(query), POLL_MS);
-        };
-        const stop = () => {
-            clearInterval(timer);
-            timer = undefined;
-        };
-        const onVisibility = () => {
-            stop();
-            if (document.visibilityState === 'visible') start();
-        };
-        if (document.visibilityState === 'visible') start();
-        document.addEventListener('visibilitychange', onVisibility);
-        return () => {
-            stop();
-            document.removeEventListener('visibilitychange', onVisibility);
-        };
-    }, [load, query]);
+    const poll = useCallback(() => void load(query), [load, query]);
+    useVisiblePolling(poll, POLL_MS);
 
     useEffect(() => {
         let active = true;
@@ -201,15 +189,7 @@ export function IssueListView() {
         setPaging({ key: filterKey, page: to });
     };
 
-    const onSelect = (ids: number[], checked: boolean) =>
-        setSelected((current) => {
-            const next = new Set(current);
-            for (const id of ids) {
-                if (checked) next.add(id);
-                else next.delete(id);
-            }
-            return next;
-        });
+    const onSelect = (ids: number[], checked: boolean) => setSelected((current) => toggleIds(current, ids, checked));
 
     const run = async (action: BulkAction) => {
         const chosen = selectedRows;
@@ -254,18 +234,7 @@ export function IssueListView() {
         ((closed !== null ? titles.current.get(closed) : undefined) ?? headingRef.current)?.focus();
     }, [issueParam, params, replaceUrl]);
 
-    useEffect(() => {
-        if (issueParam === null) return;
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key !== 'Escape' || e.defaultPrevented) return;
-            // A reply being written stays open, the draft is not thrown away by Escape.
-            const target = e.target;
-            if (target instanceof HTMLTextAreaElement && target.hasAttribute('data-reply-box') && target.value.trim() !== '') return;
-            close();
-        };
-        document.addEventListener('keydown', onKey);
-        return () => document.removeEventListener('keydown', onKey);
-    }, [issueParam, close]);
+    useEscapeClose(issueParam !== null, close);
 
     const titleRef = useCallback((issueId: number, el: HTMLButtonElement | null) => {
         if (el) titles.current.set(issueId, el);
@@ -276,7 +245,6 @@ export function IssueListView() {
         filters.repoIds.length === 1
             ? (repos.find((r) => r.value === filters.repoIds[0])?.label ?? rows.find((r) => r.repositoryId === filters.repoIds[0])?.repoName)
             : undefined;
-    const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
     const returnTo = params.toString() ? `${pathname}?${params.toString()}` : pathname;
 
     return (
@@ -328,7 +296,7 @@ export function IssueListView() {
                 {results && <BulkResults results={results} onDismiss={() => setResults(null)} />}
                 {loadError && <Alert variant="error">{loadError}</Alert>}
                 {!data && !loadError && <p className="text-sm text-gray-600">Loading...</p>}
-                {data && rows.length === 0 && (
+                {data && data.page === pageNo && rows.length === 0 && (
                     <p className="rounded-xl border border-gray-200 bg-white px-4 py-6 text-sm text-gray-600">No issues match.</p>
                 )}
                 {rows.length > 0 && (
