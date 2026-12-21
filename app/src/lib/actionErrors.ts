@@ -1,9 +1,11 @@
 import { apiErrorCode } from '@sjolystinnovation/app-kit/api';
 
 export const GITHUB_SIGN_IN_NEEDED = 'githubSignInNeeded';
+export const GITHUB_UNAVAILABLE = 'githubUnavailable';
 export const PLAN_CONFLICT = 'planConflict';
 
 const messages: Record<string, string> = {
+    githubSignInNeeded: 'Sign in to GitHub again.',
     githubUnavailable: 'GitHub is not answering. Try again soon.',
     githubForbidden: 'GitHub does not allow this for your account.',
     githubRejected: 'GitHub rejected the change.',
@@ -13,9 +15,12 @@ const messages: Record<string, string> = {
 
 export const errorCode = (err: unknown): string | undefined => apiErrorCode(err);
 
+/** A short message for an API code, or the fallback when the code has no text of its own. */
+export function codeText(code: string | null | undefined, fallback: string): string {
+    return code && Object.hasOwn(messages, code) ? messages[code] : fallback;
+}
+
 /** A short message for a failed action, by the API's code when it has one. */
 export function actionErrorText(err: unknown, fallback: string): string {
-    const code = apiErrorCode(err);
-    if (code && Object.hasOwn(messages, code)) return messages[code];
-    return err instanceof Error && err.message ? err.message : fallback;
+    return codeText(apiErrorCode(err), err instanceof Error && err.message ? err.message : fallback);
 }

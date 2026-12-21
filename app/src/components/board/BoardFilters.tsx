@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Toggle } from '@sjolystinnovation/app-kit/ui';
 import { MultiSelect, type MultiSelectOption } from '@/components/MultiSelect';
 import type { IssueFilters } from '@/lib/issueFilters';
@@ -15,9 +15,11 @@ export interface BoardFiltersProps {
     reposLoading: boolean;
     labels: MultiSelectOption<string>[];
     labelsLoading: boolean;
+    /** More controls at the end of the row, such as the issue lists' State select. */
+    children?: ReactNode;
 }
 
-export function BoardFilters({ filters, onChange, repos, reposLoading, labels, labelsLoading }: BoardFiltersProps) {
+export function BoardFilters({ filters, onChange, repos, reposLoading, labels, labelsLoading, children }: BoardFiltersProps) {
     const [text, setText] = useState(filters.q);
     // A q in the URL that the box did not type, as after Back, replaces the text.
     const [seenQ, setSeenQ] = useState(filters.q);
@@ -69,6 +71,7 @@ export function BoardFilters({ filters, onChange, repos, reposLoading, labels, l
                 onChange={(hideBots) => onChange({ ...filters, hideBots })}
                 className="text-sm font-normal text-gray-700"
             />
+            {children}
         </div>
     );
 }

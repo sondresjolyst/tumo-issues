@@ -1,8 +1,10 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { Sidebar } from '@/components/Sidebar';
 
 let pathname = '/';
-vi.mock('next/navigation', () => ({ usePathname: () => pathname }));
+const push = vi.fn();
+vi.mock('next/navigation', () => ({ usePathname: () => pathname, useRouter: () => ({ push }) }));
 
 const base = { untriagedCount: 7, login: 'sondresjolyst', onSignOut: () => {} };
 
@@ -13,7 +15,7 @@ describe('Sidebar', () => {
 
     it('disables future pages with a reason', () => {
         render(<Sidebar {...base} />);
-        for (const name of ['Labels', 'Rules', 'Settings']) {
+        for (const name of ['Rules', 'Settings']) {
             const item = screen.getByText(name).closest('[aria-disabled]');
             expect(item).not.toBeNull();
             expect(item).toHaveAttribute('aria-disabled', 'true');
@@ -24,6 +26,16 @@ describe('Sidebar', () => {
         expect(screen.getByRole('link', { name: /Inbox/ })).toHaveAttribute('href', '/');
         expect(screen.getByRole('link', { name: 'Board' })).toHaveAttribute('href', '/board');
         expect(screen.getByRole('link', { name: 'Repos' })).toHaveAttribute('href', '/repos');
+        expect(screen.getByRole('link', { name: 'Labels' })).toHaveAttribute('href', '/labels');
+    });
+
+    it('search goes to the issue list with the text', async () => {
+        push.mockClear();
+        const user = userEvent.setup();
+        render(<Sidebar {...base} />);
+        const search = screen.getByRole('search', { name: 'Search issues' });
+        await user.type(within(search).getByRole('searchbox'), 'needs info & more{Enter}');
+        expect(push).toHaveBeenCalledWith('/issues?q=needs+info+%26+more');
     });
 
     it('shows the monitor link only when configured', () => {

@@ -1,8 +1,8 @@
 'use client';
 
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 
 export interface SidebarProps {
     untriagedCount: number;
@@ -33,6 +33,32 @@ function DisabledItem({ label }: { label: string }) {
     );
 }
 
+/** A search over every issue, which opens the issue list for the text. */
+function IssueSearch() {
+    const router = useRouter();
+    const [text, setText] = useState('');
+    return (
+        <form
+            role="search"
+            aria-label="Search issues"
+            onSubmit={(e) => {
+                e.preventDefault();
+                const q = text.trim();
+                router.push(q ? `/issues?${new URLSearchParams({ q }).toString()}` : '/issues');
+            }}
+        >
+            <input
+                type="search"
+                aria-label="Search text"
+                placeholder="Search issues"
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+            />
+        </form>
+    );
+}
+
 export function Sidebar({ untriagedCount, login, monitorUrl, onSignOut }: SidebarProps) {
     const pathname = usePathname();
     const isCurrent = (href: string) => (href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`));
@@ -48,6 +74,7 @@ export function Sidebar({ untriagedCount, login, monitorUrl, onSignOut }: Sideba
             className="box-border flex w-full flex-col min-[780px]:w-[220px] min-[780px]:shrink-0 gap-6 border-b border-gray-200 min-[780px]:border-b-0 min-[780px]:border-r bg-white px-4 py-6 min-[780px]:sticky min-[780px]:top-0 min-[780px]:h-dvh min-[780px]:self-start min-[780px]:overflow-y-auto"
         >
             <div className="px-2 text-lg font-bold">Tumo Issues</div>
+            <IssueSearch />
             <div className="flex flex-col gap-1">
                 <Link {...linkProps('/')}>
                     Inbox
@@ -57,7 +84,7 @@ export function Sidebar({ untriagedCount, login, monitorUrl, onSignOut }: Sideba
                 </Link>
                 <Link {...linkProps('/board')}>Board</Link>
                 <Link {...linkProps('/repos')}>Repos</Link>
-                <DisabledItem label="Labels" />
+                <Link {...linkProps('/labels')}>Labels</Link>
                 <DisabledItem label="Rules" />
                 <DisabledItem label="Settings" />
             </div>

@@ -149,3 +149,38 @@ export interface LabelGroup {
     open: number;
     repos: number;
 }
+
+export type IssueListState = 'open' | 'closed' | 'all';
+
+/** One issue in a list. A null column means no plan yet, so it sits in the Inbox role column. */
+export interface IssueRow {
+    id: number;
+    repositoryId: number;
+    repoName: string;
+    number: number;
+    title: string;
+    state: IssueState;
+    labels: IssueLabel[];
+    authorLogin: string;
+    authorIsBot: boolean;
+    columnId: number | null;
+    priority: Priority | null;
+    untriaged: number;
+    updatedAt: string;
+}
+
+export interface IssueList {
+    items: IssueRow[];
+    total: number;
+    page: number;
+    pageSize: number;
+}
+
+export type BulkOutcome = 'Done' | 'Unchanged' | 'Failed' | 'NotAttempted';
+
+/** What a bulk action did to one issue. The code says why it failed or was not attempted. */
+export interface BulkResult {
+    issueId: number;
+    outcome: BulkOutcome;
+    code: string | null;
+}
