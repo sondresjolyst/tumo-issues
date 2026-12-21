@@ -198,6 +198,11 @@ public sealed partial class BulkEndpoints : IEndpoint
             // A card changed meanwhile, or the sync added the same plan at the same moment, so the owner moves them again.
             return Results.Json(new { code = "planConflict" }, statusCode: StatusCodes.Status409Conflict);
         }
+        catch (DbUpdateException ex) when (UniqueViolationRetry.IsForeignKeyViolation(ex))
+        {
+            // The column was deleted meanwhile, so the owner moves them again.
+            return Results.Json(new { code = "boardConflict" }, statusCode: StatusCodes.Status409Conflict);
+        }
         return Results.Ok(results);
     }
 
@@ -206,7 +211,7 @@ public sealed partial class BulkEndpoints : IEndpoint
         long[] ids, Dictionary<long, Target> targets, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var listed = ids.Where(targets.ContainsKey).ToArray();
-        var untriaged = await db.InboxEntries
+        var untriaged = await db.InboxEntries.WithoutHiddenBots(db)
             .Where(e => listed.Contains(e.IssueId) && e.TriagedAt == null)
             .Select(e => e.IssueId)
             .Distinct()

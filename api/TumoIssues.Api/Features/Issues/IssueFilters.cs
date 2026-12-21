@@ -42,7 +42,7 @@ public static class IssueFilterRules
 /// <summary>Applies <see cref="IssueFilterQuery"/> to issues, the same way on every page.</summary>
 public static class IssueFilters
 {
-    public const int MaxRepoIds = 50;
+    public const int MaxRepoIds = 200;
     public const int MaxLabels = 50;
     public const int MaxSearchLength = 200;
 

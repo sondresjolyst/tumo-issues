@@ -105,6 +105,11 @@ public sealed partial class IssueActionEndpoints : IEndpoint
             // The plan changed meanwhile, or its first save raced with the sync adding the same plan, so the owner saves again.
             return Results.Json(new { code = "planConflict" }, statusCode: StatusCodes.Status409Conflict);
         }
+        catch (DbUpdateException ex) when (UniqueViolationRetry.IsForeignKeyViolation(ex))
+        {
+            // The column was deleted meanwhile, so the owner saves again.
+            return Results.Json(new { code = "planConflict" }, statusCode: StatusCodes.Status409Conflict);
+        }
         return Results.Ok(new PlanDto(plan.ColumnId, plan.PreviousColumnId, plan.Priority, plan.Note, plan.Rank));
     }
 

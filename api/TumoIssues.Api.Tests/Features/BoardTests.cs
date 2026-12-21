@@ -161,7 +161,7 @@ public sealed class BoardTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
     public async Task Too_many_repos_or_labels_are_refused()
     {
         using var client = await factory.SignedInClientAsync();
-        var repoIds = string.Join('&', Enumerable.Range(1, 51).Select(n => $"repoIds={n}"));
+        var repoIds = string.Join('&', Enumerable.Range(1, 201).Select(n => $"repoIds={n}"));
         var labels = string.Join('&', Enumerable.Range(1, 51).Select(n => $"labels=l{n}"));
 
         var tooManyRepos = await client.GetAsync($"/api/board?{repoIds}", Ct);

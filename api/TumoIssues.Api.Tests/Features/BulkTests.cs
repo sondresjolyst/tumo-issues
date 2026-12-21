@@ -181,6 +181,23 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
     }
 
     [Fact]
+    public async Task Bulk_triage_leaves_entries_of_hidden_bots_alone()
+    {
+        var issues = Issues(1);
+        await SeedAsync(issues);
+        await _seed.SaveAsync(db =>
+        {
+            db.HiddenBots.Add(new HiddenBot { ActorId = 9009, Login = "bot[bot]" });
+            db.InboxEntries.Add(ReadSeed.Entry(issues[0], T0, actorId: 9009));
+        });
+        using var signedIn = await factory.SignedInClientAsync();
+
+        var triaged = await BulkAsync(new { issueIds = new[] { issues[0].Id }, action = "triage" });
+
+        Assert.Equal([BulkOutcome.Unchanged], triaged.Select(r => r.Outcome));
+    }
+
+    [Fact]
     public async Task Bulk_move_and_triage_need_no_github_token()
     {
         var issues = Issues(4);

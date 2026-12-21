@@ -48,15 +48,14 @@ public sealed class ColumnEndpoints : IEndpoint
         app.MapDelete("/api/board/columns/{id:long}", DeleteAsync);
     }
 
-    private static async Task<IResult> ListAsync(AppDbContext db, CancellationToken ct) =>
-        Results.Ok(await ListDtosAsync(db, ct));
+    private static async Task<IResult> ListAsync(AppDbContext db, TimeProvider clock, CancellationToken ct) =>
+        Results.Ok(await ListDtosAsync(db, clock, ct));
 
-    private static async Task<BoardColumnDto[]> ListDtosAsync(AppDbContext db, CancellationToken ct)
+    private static async Task<BoardColumnDto[]> ListDtosAsync(AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var counts = await (
-            from p in db.PlanItems
-            join i in Visibility.ListedIssues(db) on p.IssueId equals i.Id
-            group p by p.ColumnId into g
+            from s in BoardEndpoints.ShownCards(db, Visibility.ListedIssues(db), clock.GetUtcNow() - BoardEndpoints.ClosedShownFor)
+            group s by s.Plan.ColumnId into g
             select new { ColumnId = g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.ColumnId, x => x.Count, ct);
 
         var columns = await db.BoardColumns.AsNoTracking().OrderBy(c => c.Position).ToListAsync(ct);
@@ -106,7 +105,7 @@ public sealed class ColumnEndpoints : IEndpoint
         return Results.Json(new BoardColumnDto(created.Id, created.Name, created.Role, created.Position, 0), statusCode: StatusCodes.Status201Created);
     }
 
-    private static async Task<IResult> RenameAsync(long id, ColumnNameRequest request, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> RenameAsync(long id, ColumnNameRequest request, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var name = request.Name.Trim();
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -127,10 +126,10 @@ public sealed class ColumnEndpoints : IEndpoint
             return Conflict("columnNameTaken");
         }
         await transaction.CommitAsync(ct);
-        return Results.Ok((await ListDtosAsync(db, ct)).Single(c => c.Id == id));
+        return Results.Ok((await ListDtosAsync(db, clock, ct)).Single(c => c.Id == id));
     }
 
-    private static async Task<IResult> OrderAsync(ColumnOrderRequest request, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> OrderAsync(ColumnOrderRequest request, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await LockAsync(db, ct);
@@ -147,7 +146,7 @@ public sealed class ColumnEndpoints : IEndpoint
             columns.Single(c => c.Id == request.Ids[i]).Position = i;
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return Results.Ok(await ListDtosAsync(db, ct));
+        return Results.Ok(await ListDtosAsync(db, clock, ct));
     }
 
     private static async Task<IResult> DeleteAsync(long id, long? moveTo, AppDbContext db, CancellationToken ct)

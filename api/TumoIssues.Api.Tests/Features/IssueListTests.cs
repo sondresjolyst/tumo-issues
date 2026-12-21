@@ -55,6 +55,7 @@ public sealed class IssueListTests(ApiFactory factory) : IClassFixture<ApiFactor
     [Theory]
     [InlineData("state=sideways", "state")]
     [InlineData("page=0", "page")]
+    [InlineData("page=2147483647", "page")]
     [InlineData("repoIds=abc", "repoIds")]
     public async Task Bad_query_is_a_validation_problem(string query, string key)
     {

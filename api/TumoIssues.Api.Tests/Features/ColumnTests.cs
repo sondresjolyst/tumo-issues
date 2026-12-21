@@ -60,6 +60,28 @@ public sealed class ColumnTests(ApiFactory factory) : IClassFixture<ApiFactory>,
         Assert.Equal([0, 1, 0, 0], columns.Select(c => c.CardCount));
     }
 
+    [Fact]
+    public async Task Done_counts_only_recently_closed_issues_like_the_board()
+    {
+        var repo = ReadSeed.Repo(830011, "repo-b");
+        var recent = ReadSeed.Issue(repo, 1, edit: i => { i.State = IssueState.Closed; i.ClosedAt = DateTimeOffset.UtcNow.AddDays(-1); });
+        var old = ReadSeed.Issue(repo, 2, edit: i => { i.State = IssueState.Closed; i.ClosedAt = DateTimeOffset.UtcNow.AddDays(-30); });
+        var ranks = RankKeys.Sequence(2);
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.Add(repo);
+            db.Issues.AddRange(recent, old);
+            db.PlanItems.AddRange(
+                new PlanItem { IssueId = recent.Id, ColumnId = 4, Rank = ranks[0] },
+                new PlanItem { IssueId = old.Id, ColumnId = 4, Rank = ranks[1] });
+        });
+        using var client = await factory.SignedInClientAsync();
+
+        var columns = await ColumnsAsync(client);
+
+        Assert.Equal(1, columns.Single(c => c.Id == 4).CardCount);
+    }
+
     private const long WebhookIssueId = 3100000042;
 
     private static async Task<string?> CodeOfAsync(HttpResponseMessage response) =>

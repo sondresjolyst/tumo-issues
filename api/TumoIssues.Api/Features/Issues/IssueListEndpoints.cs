@@ -22,7 +22,7 @@ public sealed class IssueListQueryValidator : AbstractValidator<IssueListQuery>
         RuleFor(q => q.State)
             .Must(s => s is null || s is "open" or "closed" or "all")
             .WithMessage("State must be open, closed or all.");
-        RuleFor(q => q.Page).GreaterThanOrEqualTo(1);
+        RuleFor(q => q.Page).InclusiveBetween(1, int.MaxValue / IssueListEndpoints.PageSize);
     }
 }
 

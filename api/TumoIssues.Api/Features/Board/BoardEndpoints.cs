@@ -29,30 +29,46 @@ public sealed class BoardEndpoints : IEndpoint
         app.MapPut("/api/board/cards/{issueId:long}", MoveAsync);
     }
 
+    /// <summary>A planned issue with its column.</summary>
+    public sealed class ShownCard
+    {
+        public required PlanItem Plan { get; init; }
+
+        public required Issue Issue { get; init; }
+    }
+
+    /// <summary>
+    /// The planned issues the board shows, open ones in any column and closed ones only in the Done column
+    /// for <see cref="ClosedShownFor"/>.
+    /// </summary>
+    public static IQueryable<ShownCard> ShownCards(AppDbContext db, IQueryable<Issue> issues, DateTimeOffset closedSince) =>
+        from p in db.PlanItems
+        join i in issues on p.IssueId equals i.Id
+        join c in db.BoardColumns on p.ColumnId equals c.Id
+        where i.State == IssueState.Open || (c.Role == BoardColumnRole.Done && i.ClosedAt >= closedSince)
+        select new ShownCard { Plan = p, Issue = i };
+
     private static async Task<IResult> GetAsync([AsParameters] IssueFilterQuery query, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var closedSince = clock.GetUtcNow() - ClosedShownFor;
         var cards = await (
-            from p in db.PlanItems
-            join i in IssueFilters.Apply(Visibility.ListedIssues(db), query) on p.IssueId equals i.Id
-            join r in db.Repositories on i.RepositoryId equals r.Id
-            join c in db.BoardColumns on p.ColumnId equals c.Id
-            where i.State == IssueState.Open || (c.Role == BoardColumnRole.Done && i.ClosedAt >= closedSince)
-            orderby p.Rank, p.IssueId
+            from s in ShownCards(db, IssueFilters.Apply(Visibility.ListedIssues(db), query), closedSince)
+            join r in db.Repositories on s.Issue.RepositoryId equals r.Id
+            orderby s.Plan.Rank, s.Plan.IssueId
             select new
             {
-                p.ColumnId,
-                i.Id,
-                i.RepositoryId,
+                s.Plan.ColumnId,
+                s.Issue.Id,
+                s.Issue.RepositoryId,
                 RepoName = r.Name,
-                i.Number,
-                i.Title,
-                i.State,
-                p.Priority,
-                i.Labels,
-                i.AuthorLogin,
-                i.AuthorIsBot,
-                p.Rank,
+                s.Issue.Number,
+                s.Issue.Title,
+                s.Issue.State,
+                s.Plan.Priority,
+                s.Issue.Labels,
+                s.Issue.AuthorLogin,
+                s.Issue.AuthorIsBot,
+                s.Plan.Rank,
             }).AsNoTracking().ToListAsync(ct);
         var columns = await db.BoardColumns.AsNoTracking().OrderBy(c => c.Position).ToListAsync(ct);
 
@@ -113,6 +129,11 @@ public sealed class BoardEndpoints : IEndpoint
         {
             // A card changed meanwhile, or the sync added the same plan at the same moment, so the owner moves it again.
             return Conflict("planConflict");
+        }
+        catch (DbUpdateException ex) when (UniqueViolationRetry.IsForeignKeyViolation(ex))
+        {
+            // The column was deleted meanwhile, so the owner sees the board as it is now.
+            return Conflict("boardConflict");
         }
     }
 
