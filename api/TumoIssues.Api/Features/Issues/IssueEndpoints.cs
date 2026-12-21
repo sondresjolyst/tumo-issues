@@ -43,7 +43,7 @@ public sealed class IssueEndpoints : IEndpoint
             .ToArrayAsync(ct);
         var plan = await db.PlanItems
             .Where(p => p.IssueId == id)
-            .Select(p => new PlanDto(p.Column, p.PreviousColumn, p.Priority, p.Note, p.Rank))
+            .Select(p => new PlanDto(p.ColumnId, p.PreviousColumnId, p.Priority, p.Note, p.Rank))
             .SingleOrDefaultAsync(ct);
 
         return new IssueDetailDto(

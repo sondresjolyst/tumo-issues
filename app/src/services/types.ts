@@ -4,8 +4,8 @@ export type InboxKind = 'IssueOpened' | 'CommentCreated';
 export type IssueState = 'Open' | 'Closed';
 export type Priority = 'High' | 'Normal' | 'Low';
 export type InboxShow = 'all' | 'issues' | 'comments';
+export type BoardColumnRole = 'None' | 'Inbox' | 'Done';
 
-export const COLUMNS = ['Inbox', 'Next', 'Doing', 'Done'] as const;
 export const PRIORITIES: readonly Priority[] = ['High', 'Normal', 'Low'];
 
 export interface IssueLabel {
@@ -46,9 +46,17 @@ export interface IssueComment {
     createdAt: string;
 }
 
+export interface BoardColumn {
+    id: number;
+    name: string;
+    role: BoardColumnRole;
+    position: number;
+    cardCount: number;
+}
+
 export interface Plan {
-    column: string;
-    previousColumn: string | null;
+    columnId: number;
+    previousColumnId: number | null;
     priority: Priority;
     note: string | null;
     rank: string;
@@ -72,7 +80,7 @@ export interface IssueDetail {
 }
 
 export interface PlanRequest {
-    column: string;
+    columnId: number;
     priority: Priority;
     note: string | null;
 }
@@ -104,4 +112,95 @@ export interface RepoList {
 export interface SyncStatusDto {
     lastWebhookAt: string | null;
     lastCatchUpAt: string | null;
+}
+
+export interface BoardCard {
+    issueId: number;
+    repositoryId: number;
+    repoName: string;
+    number: number;
+    title: string;
+    state: IssueState;
+    priority: Priority;
+    labels: IssueLabel[];
+    authorLogin: string;
+    authorIsBot: boolean;
+    rank: string;
+}
+
+export interface BoardLane {
+    id: number;
+    name: string;
+    role: BoardColumnRole;
+    total: number;
+    cards: BoardCard[];
+}
+
+export interface Board {
+    columns: BoardLane[];
+    openCount: number;
+    repoCount: number;
+}
+
+/** A label name across repos, counted over open issues. */
+export interface LabelGroup {
+    name: string;
+    color: string;
+    open: number;
+    repos: number;
+}
+
+export type IssueListState = 'open' | 'closed' | 'all';
+
+/** One issue in a list. A null column means no plan yet, so it sits in the Inbox role column. */
+export interface IssueRow {
+    id: number;
+    repositoryId: number;
+    repoName: string;
+    number: number;
+    title: string;
+    state: IssueState;
+    labels: IssueLabel[];
+    authorLogin: string;
+    authorIsBot: boolean;
+    columnId: number | null;
+    priority: Priority | null;
+    untriaged: number;
+    updatedAt: string;
+}
+
+export interface IssueList {
+    items: IssueRow[];
+    total: number;
+    page: number;
+    pageSize: number;
+}
+
+export type BulkOutcome = 'Done' | 'Unchanged' | 'Failed' | 'NotAttempted';
+
+/** What a bulk action did to one issue. The code says why it failed or was not attempted. */
+export interface BulkResult {
+    issueId: number;
+    outcome: BulkOutcome;
+    code: string | null;
+}
+
+export interface SavedReply {
+    id: number;
+    title: string;
+    body: string;
+    updatedAt: string;
+}
+
+export interface SavedReplyRequest {
+    title: string;
+    body: string;
+}
+
+/** A bot seen on an inbox entry or as an issue author. */
+export interface Bot {
+    id: number;
+    login: string;
+    hidden: boolean;
+    lastSeenAt: string;
 }

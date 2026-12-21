@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using TumoIssues.Api.Features.Board;
 using TumoIssues.Api.Models;
 using TumoIssues.Api.Sync;
 using TumoIssues.Api.Tests.Fakes;
@@ -20,6 +21,9 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
     private const long IssueId = 3100000042;
     private const long BotId = 29139614;
     private const long CustomerId = 5005;
+    private const long InboxColumnId = 1;
+    private const long DoingColumnId = 3;
+    private const long DoneColumnId = 4;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -148,7 +152,7 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
         var entry = await QueryAsync(db => db.InboxEntries.SingleAsync(Ct));
         Assert.Equal((IssueId, (long?)null, InboxKind.IssueOpened, CustomerId, false), (entry.IssueId, entry.CommentId, entry.Kind, entry.ActorId, entry.ActorIsBot));
         var plan = await QueryAsync(db => db.PlanItems.SingleAsync(Ct));
-        Assert.Equal(("Inbox", Priority.Normal), (plan.Column, plan.Priority));
+        Assert.Equal((InboxColumnId, Priority.Normal), (plan.ColumnId, plan.Priority));
         var sync = await QueryAsync(db => db.SyncStates.SingleAsync(Ct));
         Assert.Equal(RepositoryId, sync.RepositoryId);
         Assert.NotNull(sync.LastWebhookAt);
@@ -176,7 +180,7 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(1, await QueryAsync(db => db.Issues.CountAsync(Ct)));
         Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
-        Assert.Equal("Inbox", (await QueryAsync(db => db.PlanItems.SingleAsync(Ct))).Column);
+        Assert.Equal(InboxColumnId, (await QueryAsync(db => db.PlanItems.SingleAsync(Ct))).ColumnId);
     }
 
     [Fact]
@@ -265,22 +269,73 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
     public async Task Closing_moves_to_done_and_reopening_restores_the_column()
     {
         await PostAsync("issues-opened.json");
+        await SeedPlanInDoneAsync();
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            (await db.PlanItems.SingleAsync(Ct)).Column = "Doing";
+            var plan = await db.PlanItems.SingleAsync(p => p.IssueId == IssueId, Ct);
+            plan.ColumnId = DoingColumnId;
+            // A rank that sorts after the card in Done, so only a new rank puts the closed card on top.
+            plan.Rank = "z";
             await db.SaveChangesAsync(Ct);
         }
 
         await PostAsync("issues-closed.json");
-        var closed = await QueryAsync(db => db.PlanItems.SingleAsync(Ct));
-        Assert.Equal(("Done", "Doing"), (closed.Column, closed.PreviousColumn));
-        Assert.Equal(IssueState.Closed, (await QueryAsync(db => db.Issues.SingleAsync(Ct))).State);
+        var closed = await QueryAsync(db => db.PlanItems.SingleAsync(p => p.IssueId == IssueId, Ct));
+        Assert.Equal((DoneColumnId, (long?)DoingColumnId), (closed.ColumnId, closed.PreviousColumnId));
+        Assert.Equal(IssueState.Closed, (await QueryAsync(db => db.Issues.SingleAsync(i => i.Id == IssueId, Ct))).State);
+        var topOfDone = await QueryAsync(db => db.PlanItems.Where(p => p.ColumnId == DoneColumnId).OrderBy(p => p.Rank).FirstAsync(Ct));
+        Assert.Equal(IssueId, topOfDone.IssueId);
 
         await PostAsync("issues-reopened.json");
-        var reopened = await QueryAsync(db => db.PlanItems.SingleAsync(Ct));
-        Assert.Equal("Doing", reopened.Column);
-        Assert.Equal(IssueState.Open, (await QueryAsync(db => db.Issues.SingleAsync(Ct))).State);
+        var reopened = await QueryAsync(db => db.PlanItems.SingleAsync(p => p.IssueId == IssueId, Ct));
+        Assert.Equal((DoingColumnId, (long?)null), (reopened.ColumnId, reopened.PreviousColumnId));
+        Assert.Equal(IssueState.Open, (await QueryAsync(db => db.Issues.SingleAsync(i => i.Id == IssueId, Ct))).State);
+    }
+
+    /// <summary>An issue of another repository already in Done, so a closed card has a card below it.</summary>
+    private async Task SeedPlanInDoneAsync()
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var repo = ReadSeed.Repo(700002, "other");
+        var issue = ReadSeed.Issue(repo, 1, edit: i => i.State = IssueState.Closed);
+        db.Repositories.Add(repo);
+        db.Issues.Add(issue);
+        db.PlanItems.Add(new PlanItem { IssueId = issue.Id, ColumnId = DoneColumnId, Rank = RankKeys.Sequence(1)[0] });
+        await db.SaveChangesAsync(Ct);
+    }
+
+    [Fact]
+    public async Task Closing_moves_to_the_done_column_after_a_rename()
+    {
+        await PostAsync("issues-opened.json");
+        await QueryAsync(db => db.BoardColumns.Where(c => c.Id == DoneColumnId).ExecuteUpdateAsync(s => s.SetProperty(c => c.Name, "Shipped"), Ct));
+        try
+        {
+            await PostAsync("issues-closed.json");
+
+            Assert.Equal(DoneColumnId, (await QueryAsync(db => db.PlanItems.SingleAsync(Ct))).ColumnId);
+        }
+        finally
+        {
+            await QueryAsync(db => db.BoardColumns.Where(c => c.Id == DoneColumnId).ExecuteUpdateAsync(s => s.SetProperty(c => c.Name, "Done"), Ct));
+        }
+    }
+
+    [Fact]
+    public async Task New_issue_lands_at_the_top_of_inbox()
+    {
+        await PostAsync("issues-opened.json");
+
+        await PostAsync("issues-opened.json", p =>
+        {
+            p["issue"]!["id"] = IssueId + 1;
+            p["issue"]!["number"] = 43;
+        });
+
+        var ranks = await QueryAsync(db => db.PlanItems.Where(p => p.ColumnId == InboxColumnId).ToDictionaryAsync(p => p.IssueId, p => p.Rank, Ct));
+        Assert.True(string.CompareOrdinal(ranks[IssueId + 1], ranks[IssueId]) < 0, $"{ranks[IssueId + 1]} should sort before {ranks[IssueId]}");
     }
 
     [Fact]
@@ -300,7 +355,7 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
         var issue = await QueryAsync(db => db.Issues.SingleAsync(Ct));
         Assert.Equal(IssueState.Closed, issue.State);
         Assert.Equal("Sensor shows no humidity after update", issue.Title);
-        Assert.Equal("Done", (await QueryAsync(db => db.PlanItems.SingleAsync(Ct))).Column);
+        Assert.Equal(DoneColumnId, (await QueryAsync(db => db.PlanItems.SingleAsync(Ct))).ColumnId);
     }
 
     [Theory]

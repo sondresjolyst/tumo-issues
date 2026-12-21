@@ -44,6 +44,10 @@ public static class UniqueViolationRetry
             return true;
         });
 
+    /// <summary>True when the save failed because a row it points at, such as a deleted column, is gone.</summary>
+    public static bool IsForeignKeyViolation(DbUpdateException ex) =>
+        ex?.InnerException is PostgresException { SqlState: PostgresErrorCodes.ForeignKeyViolation };
+
     /// <summary>The name of the unique index the save failed on, empty when Postgres names none, or null for another failure.</summary>
     public static string? ConstraintOf(DbUpdateException ex) =>
         ex?.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } postgres

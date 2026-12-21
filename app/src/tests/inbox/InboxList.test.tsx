@@ -5,12 +5,15 @@ import { UntriagedProvider } from '@/services/untriaged';
 import { getInbox, triage } from '@/services/inbox';
 import { getIssue, postComment } from '@/services/issues';
 import { getRepos } from '@/services/repos';
+import { getColumns } from '@/services/board';
 import { nav } from './navigation';
-import { coded, issue, item, page, repos } from './fixtures';
+import { coded, columns, issue, item, page, repos } from './fixtures';
 
 vi.mock('next/navigation', async () => (await import('./navigation')).navigationMock());
 vi.mock('@/services/inbox', () => ({ getInbox: vi.fn(), triage: vi.fn() }));
 vi.mock('@/services/repos', () => ({ getRepos: vi.fn(), getRepoLabels: vi.fn() }));
+vi.mock('@/services/savedReplies', () => ({ getSavedReplies: vi.fn().mockResolvedValue([]) }));
+vi.mock('@/services/board', () => ({ getColumns: vi.fn() }));
 vi.mock('@/services/issues', () => ({
     getIssue: vi.fn(),
     savePlan: vi.fn(),
@@ -40,6 +43,7 @@ describe('InboxView', () => {
         vi.mocked(triage).mockReset().mockResolvedValue();
         vi.mocked(getRepos).mockReset().mockResolvedValue(repos);
         vi.mocked(getIssue).mockReset().mockResolvedValue(issue());
+        vi.mocked(getColumns).mockReset().mockResolvedValue(columns);
         refreshBadge.mockReset();
         nav.replace.mockClear();
         nav.set('');

@@ -26,5 +26,8 @@ export default defineConfig({
         { name: 'repos', testMatch: /repos\.spec\.ts/, dependencies: ['signin'], use: { storageState: stateFile } },
         { name: 'inbox', testMatch: /inbox\.spec\.ts/, dependencies: ['repos'], use: { storageState: stateFile } },
         { name: 'panel', testMatch: /panel\.spec\.ts/, dependencies: ['inbox'], use: { storageState: stateFile } },
+        { name: 'board', testMatch: /board\.spec\.ts/, dependencies: ['panel'], use: { storageState: stateFile } },
+        { name: 'bulk', testMatch: /bulk\.spec\.ts/, dependencies: ['board'], use: { storageState: stateFile } },
+        { name: 'settings', testMatch: /settings\.spec\.ts/, dependencies: ['bulk'], use: { storageState: stateFile } },
     ],
 });

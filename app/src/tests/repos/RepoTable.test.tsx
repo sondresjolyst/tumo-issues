@@ -52,9 +52,9 @@ describe('SyncStatus', () => {
 });
 
 describe('RepoTable', () => {
-    it('repo name links to the inbox filtered to that repo', () => {
+    it('repo name links to the issue list for that repo', () => {
         render(<RepoTable rows={[row()]} now={NOW} />);
-        expect(screen.getByRole('link', { name: 'garge-app' })).toHaveAttribute('href', '/?repos=4');
+        expect(screen.getByRole('link', { name: 'garge-app' })).toHaveAttribute('href', '/issues?repos=4');
     });
 
     it('shows the oldest open issue and the last activity', () => {

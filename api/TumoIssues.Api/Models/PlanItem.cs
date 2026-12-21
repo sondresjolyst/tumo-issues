@@ -11,9 +11,14 @@ public enum Priority
 public sealed class PlanItem
 {
     public long IssueId { get; set; }
-    public string Column { get; set; } = "";
-    public string? PreviousColumn { get; set; }
+    public long ColumnId { get; set; }
+
+    /// <summary>The column a closed issue left, so reopening puts it back there.</summary>
+    public long? PreviousColumnId { get; set; }
+
     public Priority Priority { get; set; } = Priority.Normal;
     public string? Note { get; set; }
+
+    /// <summary>The place in its column, a key from <c>RankKeys</c>. Lower sorts first.</summary>
     public string Rank { get; set; } = "";
 }

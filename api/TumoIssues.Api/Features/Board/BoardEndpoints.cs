@@ -1,0 +1,167 @@
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using TumoIssues.Api.Features.Issues;
+using TumoIssues.Api.Infrastructure;
+using TumoIssues.Api.Models;
+
+namespace TumoIssues.Api.Features.Board;
+
+public sealed record BoardCardDto(
+    long IssueId, long RepositoryId, string RepoName, int Number, string Title, IssueState State, Priority Priority,
+    IssueLabelDto[] Labels, string AuthorLogin, bool AuthorIsBot, string Rank);
+
+public sealed record BoardLaneDto(long Id, string Name, BoardColumnRole Role, int Total, BoardCardDto[] Cards);
+
+public sealed record BoardDto(BoardLaneDto[] Columns, int OpenCount, int RepoCount);
+
+/// <summary>Where the owner dropped a card: between the two cards they saw, null at a column end.</summary>
+public sealed record CardMoveRequest(long ColumnId, long? AboveIssueId, long? BelowIssueId);
+
+/// <summary>The board: open planned issues by column, and the owner's drag and drop moves.</summary>
+public sealed class BoardEndpoints : IEndpoint
+{
+    /// <summary>How long a closed issue stays on the board in the Done column.</summary>
+    public static readonly TimeSpan ClosedShownFor = TimeSpan.FromDays(14);
+
+    public void Map(IEndpointRouteBuilder app)
+    {
+        app.MapGet("/api/board", GetAsync).WithValidation<IssueFilterQuery>();
+        app.MapPut("/api/board/cards/{issueId:long}", MoveAsync);
+    }
+
+    /// <summary>A planned issue with its column.</summary>
+    public sealed class ShownCard
+    {
+        public required PlanItem Plan { get; init; }
+
+        public required Issue Issue { get; init; }
+    }
+
+    /// <summary>
+    /// The planned issues the board shows, open ones in any column and closed ones only in the Done column
+    /// for <see cref="ClosedShownFor"/>.
+    /// </summary>
+    public static IQueryable<ShownCard> ShownCards(AppDbContext db, IQueryable<Issue> issues, DateTimeOffset closedSince) =>
+        from p in db.PlanItems
+        join i in issues on p.IssueId equals i.Id
+        join c in db.BoardColumns on p.ColumnId equals c.Id
+        where i.State == IssueState.Open || (c.Role == BoardColumnRole.Done && i.ClosedAt >= closedSince)
+        select new ShownCard { Plan = p, Issue = i };
+
+    private static async Task<IResult> GetAsync([AsParameters] IssueFilterQuery query, AppDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        var closedSince = clock.GetUtcNow() - ClosedShownFor;
+        var cards = await (
+            from s in ShownCards(db, IssueFilters.Apply(Visibility.ListedIssues(db), query), closedSince)
+            join r in db.Repositories on s.Issue.RepositoryId equals r.Id
+            orderby s.Plan.Rank, s.Plan.IssueId
+            select new
+            {
+                s.Plan.ColumnId,
+                s.Issue.Id,
+                s.Issue.RepositoryId,
+                RepoName = r.Name,
+                s.Issue.Number,
+                s.Issue.Title,
+                s.Issue.State,
+                s.Plan.Priority,
+                s.Issue.Labels,
+                s.Issue.AuthorLogin,
+                s.Issue.AuthorIsBot,
+                s.Plan.Rank,
+            }).AsNoTracking().ToListAsync(ct);
+        var columns = await db.BoardColumns.AsNoTracking().OrderBy(c => c.Position).ToListAsync(ct);
+
+        var byColumn = cards.ToLookup(c => c.ColumnId, c => new BoardCardDto(
+            c.Id, c.RepositoryId, c.RepoName, c.Number, c.Title, c.State, c.Priority,
+            c.Labels.Select(l => new IssueLabelDto(l.Name, l.Color)).ToArray(), c.AuthorLogin, c.AuthorIsBot, c.Rank));
+        var lanes = columns.Select(c =>
+        {
+            var lane = byColumn[c.Id].ToArray();
+            return new BoardLaneDto(c.Id, c.Name, c.Role, lane.Length, lane);
+        }).ToArray();
+        var open = cards.Where(c => c.State == IssueState.Open).ToList();
+        return Results.Ok(new BoardDto(lanes, open.Count, open.Select(c => c.RepositoryId).Distinct().Count()));
+    }
+
+    private static IResult Conflict(string code) => Results.Json(new { code }, statusCode: StatusCodes.Status409Conflict);
+
+    private static async Task<IResult> MoveAsync(long issueId, CardMoveRequest request, AppDbContext db, BoardRanks ranks, CancellationToken ct)
+    {
+        var target = await (
+            from i in db.Issues
+            join r in db.Repositories on i.RepositoryId equals r.Id
+            where i.Id == issueId && !i.IsPullRequest && i.DeletedAt == null && r.RemovedAt == null
+            select i.Id).AnyAsync(ct);
+        if (!target || !await db.BoardColumns.AnyAsync(c => c.Id == request.ColumnId, ct))
+            return Results.NotFound();
+        if (request.AboveIssueId == issueId || request.BelowIssueId == issueId)
+            return Conflict("boardConflict");
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        try
+        {
+            var neighbourIds = new[] { request.AboveIssueId, request.BelowIssueId }.OfType<long>().ToArray();
+            var neighbours = await db.PlanItems.Where(p => neighbourIds.Contains(p.IssueId) && p.ColumnId == request.ColumnId).ToListAsync(ct);
+            if (neighbours.Count != neighbourIds.Distinct().Count())
+                return Conflict("boardConflict");
+            var above = neighbours.SingleOrDefault(p => p.IssueId == request.AboveIssueId);
+            var below = neighbours.SingleOrDefault(p => p.IssueId == request.BelowIssueId);
+
+            if (await RankBetweenAsync(request.ColumnId, above, below, ranks, ct) is not { } rank)
+                return Conflict("boardConflict");
+
+            var plan = await db.PlanItems.SingleOrDefaultAsync(p => p.IssueId == issueId, ct);
+            if (plan is null)
+            {
+                plan = new PlanItem { IssueId = issueId };
+                db.PlanItems.Add(plan);
+            }
+            if (plan.ColumnId != request.ColumnId)
+                plan.PreviousColumnId = null;
+            plan.ColumnId = request.ColumnId;
+            plan.Rank = rank;
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return Results.Ok(new PlanDto(plan.ColumnId, plan.PreviousColumnId, plan.Priority, plan.Note, plan.Rank));
+        }
+        catch (DbUpdateException ex) when (ex is DbUpdateConcurrencyException || UniqueViolationRetry.ConstraintOf(ex) is not null)
+        {
+            // A card changed meanwhile, or the sync added the same plan at the same moment, so the owner moves it again.
+            return Conflict("planConflict");
+        }
+        catch (DbUpdateException ex) when (UniqueViolationRetry.IsForeignKeyViolation(ex))
+        {
+            // The column was deleted meanwhile, so the owner sees the board as it is now.
+            return Conflict("boardConflict");
+        }
+    }
+
+    /// <summary>
+    /// A key between the two neighbours, null meaning that end of the column. Equal or crossed keys get the column
+    /// ranked again once, and keys still crossed after that mean the owner saw an order that no longer holds.
+    /// </summary>
+    private static async Task<string?> RankBetweenAsync(long columnId, PlanItem? above, PlanItem? below, BoardRanks ranks, CancellationToken ct)
+    {
+        if (above is null && below is null)
+            return await ranks.BottomOfAsync(columnId, ct);
+
+        if (TryBetween(above, below) is { } rank)
+            return rank;
+        // The neighbours are tracked, so the fresh keys show up on them.
+        await ranks.RebalanceAsync(columnId, ct);
+        return TryBetween(above, below);
+    }
+
+    private static string? TryBetween(PlanItem? above, PlanItem? below)
+    {
+        try
+        {
+            return RankKeys.Between(above?.Rank, below?.Rank);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+}

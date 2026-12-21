@@ -8,6 +8,7 @@ using Serilog;
 using SjolystInnovation.AppKit.Auth;
 using SjolystInnovation.AppKit.GitHub;
 using SjolystInnovation.AppKit.Hosting;
+using TumoIssues.Api.Features.Board;
 using TumoIssues.Api.Features.Webhooks;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
@@ -36,6 +37,7 @@ builder.Services.AddAppKitGitHubSignIn(builder.Configuration.GetSection("GitHub"
 builder.Services.Configure<OwnerOptions>(builder.Configuration.GetSection("GitHub"));
 builder.Services.AddGitHubAppClient(builder.Configuration.GetSection("GitHub"));
 builder.Services.AddSingleton<SyncQueue>();
+builder.Services.AddScoped<BoardRanks>();
 builder.Services.AddScoped<IssueWriter>();
 builder.Services.AddOptions<SyncOptions>()
     .Bind(builder.Configuration.GetSection("Sync"))

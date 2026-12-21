@@ -7,9 +7,11 @@ import { Alert, TextArea } from '@sjolystinnovation/app-kit/ui';
 import { actionErrorText, errorCode, GITHUB_SIGN_IN_NEEDED, PLAN_CONFLICT } from '@/lib/actionErrors';
 import { readDraft, writeDraft } from '@/lib/drafts';
 import { ageAgo } from '@/lib/time';
+import { getColumns } from '@/services/board';
 import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
-import { COLUMNS, PRIORITIES, type IssueDetail, type Plan, type PlanRequest, type Priority } from '@/services/types';
+import { PRIORITIES, type BoardColumn, type IssueDetail, type Plan, type PlanRequest, type Priority } from '@/services/types';
 import { LabelEditor } from './LabelEditor';
+import { SavedReplyPicker } from './SavedReplyPicker';
 
 export interface IssuePanelProps {
     issueId: number;
@@ -19,15 +21,21 @@ export interface IssuePanelProps {
     githubSignInNeeded: boolean;
     onGitHubSignInNeeded: () => void;
     onClose: () => void;
+    /** Called after a saved plan, state or label change, so a page showing the issue can reload. */
+    onChanged?: () => void;
     ref?: Ref<HTMLElement>;
 }
 
-const DEFAULT_COLUMN = 'Inbox';
 const DEFAULT_PRIORITY: Priority = 'Normal';
 const NOTE_MAX = 4000;
 
-const planOf = (plan: Plan | null): PlanRequest => ({
-    column: plan?.column ?? DEFAULT_COLUMN,
+/** The plan as the panel holds it. A null column means the issue has no plan yet, so it sits in the Inbox role column. */
+type PanelPlan = Omit<PlanRequest, 'columnId'> & { columnId: number | null };
+
+const NO_PLAN: PanelPlan = { columnId: null, priority: DEFAULT_PRIORITY, note: null };
+
+const planOf = (plan: Plan | null): PanelPlan => ({
+    columnId: plan?.columnId ?? null,
     priority: plan?.priority ?? DEFAULT_PRIORITY,
     note: plan?.note ?? null,
 });
@@ -38,10 +46,12 @@ const badgeClass = 'rounded-full bg-gray-100 px-2 text-xs text-gray-700';
 type Pending = 'comment' | 'state' | null;
 
 /** The issue beside the inbox, where the owner plans it and acts on it on GitHub. */
-export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSignInNeeded, onClose, ref }: IssuePanelProps) {
+export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSignInNeeded, onClose, onChanged, ref }: IssuePanelProps) {
     const [detail, setDetail] = useState<IssueDetail | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
-    const [column, setColumn] = useState(DEFAULT_COLUMN);
+    const [columns, setColumns] = useState<BoardColumn[] | null>(null);
+    const [columnsError, setColumnsError] = useState<string | null>(null);
+    const [column, setColumn] = useState<number | null>(null);
     const [priority, setPriority] = useState<Priority>(DEFAULT_PRIORITY);
     const [note, setNote] = useState('');
     const [savedNote, setSavedNote] = useState('');
@@ -52,18 +62,21 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     const [actionError, setActionError] = useState<string | null>(null);
     const noteHelpId = useId();
     const signInId = useId();
-    const savedReplyId = useId();
+    const replyRef = useRef<HTMLDivElement>(null);
+    const columnsErrorId = useId();
 
     // The plan as the owner last set it here, and as the server last confirmed it.
-    const localPlan = useRef<PlanRequest>({ column: DEFAULT_COLUMN, priority: DEFAULT_PRIORITY, note: null });
-    const confirmedPlan = useRef<PlanRequest>({ column: DEFAULT_COLUMN, priority: DEFAULT_PRIORITY, note: null });
+    const localPlan = useRef<PanelPlan>(NO_PLAN);
+    const confirmedPlan = useRef<PanelPlan>(NO_PLAN);
     const planQueue = useRef<Promise<void>>(Promise.resolve());
     const planTicket = useRef(0);
 
-    const showPlan = (plan: PlanRequest) => {
+    const inboxId = columns?.find((c) => c.role === 'Inbox')?.id ?? null;
+
+    const showPlan = (plan: PanelPlan) => {
         confirmedPlan.current = plan;
         localPlan.current = { ...plan, note: localPlan.current.note };
-        setColumn(plan.column);
+        setColumn(plan.columnId);
         setPriority(plan.priority);
     };
 
@@ -80,7 +93,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                 setDetail(loaded);
                 localPlan.current = planOf(loaded.plan);
                 confirmedPlan.current = planOf(loaded.plan);
-                setColumn(loaded.plan?.column ?? DEFAULT_COLUMN);
+                setColumn(loaded.plan?.columnId ?? null);
                 setPriority(loaded.plan?.priority ?? DEFAULT_PRIORITY);
                 setNote(loaded.plan?.note ?? '');
                 setSavedNote(loaded.plan?.note ?? '');
@@ -91,6 +104,17 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
             active = false;
         };
     }, [issueId]);
+
+    useEffect(() => {
+        let active = true;
+        getColumns().then(
+            (loaded) => active && setColumns(loaded),
+            (err: unknown) => active && setColumnsError(actionErrorText(err, 'Could not load the columns.')),
+        );
+        return () => {
+            active = false;
+        };
+    }, []);
 
     const applyPlan = (saved: Plan) => {
         setDetail((d) => (d ? { ...d, plan: saved } : d));
@@ -103,33 +127,41 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
      * last answer shows, so a note saved on blur and a column changed right after both stick. A first
      * save that raced with the sync gets a conflict, so it reloads the issue and saves once more.
      */
-    const queuePlan = (change: Partial<PlanRequest>) => {
+    const queuePlan = (change: Partial<PanelPlan>) => {
         localPlan.current = { ...localPlan.current, ...change };
-        setColumn(localPlan.current.column);
+        setColumn(localPlan.current.columnId);
         setPriority(localPlan.current.priority);
         setPlanError(null);
         const ticket = ++planTicket.current;
         const save = async () => {
             // A later change is queued and sends this one with it.
             if (ticket !== planTicket.current) return;
+            const send = (): PlanRequest | null => {
+                const columnId = localPlan.current.columnId ?? inboxId;
+                return columnId === null ? null : { ...localPlan.current, columnId };
+            };
+            // The plan controls stay disabled until the columns have loaded, so the column is known by now.
+            const first = send();
+            if (!first) return;
             try {
                 let saved: Plan;
                 try {
-                    saved = await savePlan(issueId, localPlan.current);
+                    saved = await savePlan(issueId, first);
                 } catch (err) {
                     if (errorCode(err) !== PLAN_CONFLICT) throw err;
                     const fresh = await getIssue(issueId);
                     setDetail((d) => (d ? { ...fresh, comments: d.comments } : fresh));
-                    saved = await savePlan(issueId, localPlan.current);
+                    saved = await savePlan(issueId, send() ?? first);
                 }
                 // The server holds this plan now, so a later failure falls back to it.
                 confirmedPlan.current = planOf(saved);
                 if (ticket === planTicket.current) applyPlan(saved);
+                onChanged?.();
             } catch (err) {
                 if (ticket !== planTicket.current) return;
                 const kept = confirmedPlan.current;
                 localPlan.current = { ...kept, note: localPlan.current.note };
-                setColumn(kept.column);
+                setColumn(kept.columnId);
                 setPriority(kept.priority);
                 setPlanError(actionErrorText(err, 'Could not save the plan.'));
             }
@@ -162,12 +194,22 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         }
     };
 
+    const insertSavedReply = (body: string) => {
+        const next = reply.trim() === '' ? body : `${reply}\n\n${body}`;
+        setReply(next);
+        writeDraft(issueId, next);
+        setReplyError(undefined);
+        // The text area keeps its own ref inside app-kit, so find it by its marker.
+        replyRef.current?.querySelector<HTMLTextAreaElement>('[data-reply-box]')?.focus();
+    };
+
     const toggleState = async () => {
         if (!detail) return;
         setPending('state');
         setActionError(null);
         try {
             showDetail(await setIssueState(issueId, detail.state === 'Open' ? 'Closed' : 'Open'));
+            onChanged?.();
         } catch (err) {
             failed(err, 'Could not change the issue.');
         } finally {
@@ -179,6 +221,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         setActionError(null);
         try {
             showDetail(await setIssueLabels(issueId, labels));
+            onChanged?.();
             return true;
         } catch (err) {
             failed(err, 'Could not save the labels.');
@@ -189,6 +232,8 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     const label = detail ? `Issue ${detail.repoName} #${detail.number}` : 'Issue';
     const githubBlocked = githubSignInNeeded || pending !== null;
     const blockedBy = githubSignInNeeded ? signInId : undefined;
+    const planDisabled = columns === null;
+    const planBlockedBy = columnsError ? columnsErrorId : undefined;
 
     return (
         <section
@@ -238,11 +283,15 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                             Column
                             <select
                                 className={selectClass}
-                                value={column}
-                                onChange={(e) => queuePlan({ column: e.target.value })}
+                                value={column ?? inboxId ?? ''}
+                                disabled={planDisabled}
+                                aria-describedby={planBlockedBy}
+                                onChange={(e) => queuePlan({ columnId: Number(e.target.value) })}
                             >
-                                {COLUMNS.map((c) => (
-                                    <option key={c}>{c}</option>
+                                {columns?.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                        {c.name}
+                                    </option>
                                 ))}
                             </select>
                         </label>
@@ -251,6 +300,8 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                             <select
                                 className={selectClass}
                                 value={priority}
+                                disabled={planDisabled}
+                                aria-describedby={planBlockedBy}
                                 onChange={(e) => queuePlan({ priority: e.target.value as Priority })}
                             >
                                 {PRIORITIES.map((p) => (
@@ -259,6 +310,11 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                             </select>
                         </label>
                     </div>
+                    {columnsError && (
+                        <Alert variant="error">
+                            <span id={columnsErrorId}>{columnsError}</span>
+                        </Alert>
+                    )}
                     {planError && <Alert variant="error">{planError}</Alert>}
 
                     <LabelEditor
@@ -302,7 +358,8 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                             rows={2}
                             maxLength={NOTE_MAX}
                             value={note}
-                            aria-describedby={noteHelpId}
+                            disabled={planDisabled}
+                            aria-describedby={planBlockedBy ? `${noteHelpId} ${planBlockedBy}` : noteHelpId}
                             onChange={(e) => setNote(e.target.value)}
                             onBlur={() => {
                                 if (note !== savedNote) queuePlan({ note: note || null });
@@ -313,7 +370,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                         </span>
                     </div>
 
-                    <div className="flex flex-col gap-2 border-t border-gray-200 pt-4">
+                    <div ref={replyRef} className="flex flex-col gap-2 border-t border-gray-200 pt-4">
                         {githubSignInNeeded && (
                             <Alert variant="warning">
                                 <span id={signInId}>Sign in again to act on GitHub</span>{' '}
@@ -337,12 +394,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                             }}
                         />
                         <div className="flex flex-wrap items-center gap-2">
-                            <select aria-label="Saved reply" disabled aria-describedby={savedReplyId} className={selectClass}>
-                                <option>Saved reply</option>
-                            </select>
-                            <span id={savedReplyId} className="text-xs text-gray-600">
-                                Coming soon
-                            </span>
+                            <SavedReplyPicker disabled={pending === 'comment'} onPick={insertSavedReply} />
                             <button
                                 type="button"
                                 disabled={githubBlocked}

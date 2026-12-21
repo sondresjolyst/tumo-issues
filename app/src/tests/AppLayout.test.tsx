@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import AppLayout from '@/app/(app)/layout';
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/' }));
+vi.mock('next/navigation', () => ({ usePathname: () => '/', useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('next-auth/react', () => ({
     useSession: () => ({ data: { user: { name: 'owner@example.com' } }, status: 'authenticated' }),
     signOut: vi.fn(),

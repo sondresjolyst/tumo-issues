@@ -31,8 +31,6 @@ public sealed record InboxPageDto(InboxItemDto[] Items, int UntriagedCount, int 
 
 public sealed class InboxQueryValidator : AbstractValidator<InboxQuery>
 {
-    public const int MaxRepoIds = 200;
-
     public InboxQueryValidator()
     {
         RuleFor(q => q.Page).InclusiveBetween(1, int.MaxValue / InboxEndpoints.PageSize).When(q => q.Page is not null);
@@ -40,7 +38,7 @@ public sealed class InboxQueryValidator : AbstractValidator<InboxQuery>
             .Must(s => s is null || InboxEndpoints.ShowValues.Contains(s, StringComparer.OrdinalIgnoreCase))
             .WithMessage("Show must be all, issues or comments.");
         RuleFor(q => q.RepoIds)
-            .Must(s => InboxEndpoints.TryParseIds(s, out var ids) && ids.Length <= MaxRepoIds)
+            .Must(s => InboxEndpoints.TryParseIds(s, out var ids) && ids.Length <= IssueFilters.MaxRepoIds)
             .WithMessage("RepoIds must be comma-separated repository IDs.");
     }
 }
@@ -91,7 +89,7 @@ public sealed class InboxEndpoints : IEndpoint
 
         // Entries of issues that count: not a pull request, not deleted, in a repo that is still listed.
         var visible =
-            from e in db.InboxEntries
+            from e in db.InboxEntries.WithoutHiddenBots(db)
             join i in db.Issues on e.IssueId equals i.Id
             join r in db.Repositories on i.RepositoryId equals r.Id
             where !i.IsPullRequest && i.DeletedAt == null && r.RemovedAt == null && !r.Archived && r.HasIssues

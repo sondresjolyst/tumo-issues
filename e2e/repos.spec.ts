@@ -32,6 +32,6 @@ test('the repos page matches the fake GitHub and shows live webhooks', async ({ 
             expected.open === 0 ? 'None' : /ago$|^yesterday$/,
         ]);
     }
-    await expect(page.getByRole('link', { name: 'alpha', exact: true })).toHaveAttribute('href', '/?repos=501');
+    await expect(page.getByRole('link', { name: 'alpha', exact: true })).toHaveAttribute('href', '/issues?repos=501');
     await shoot(page, 'repos');
 });

@@ -37,7 +37,7 @@ export function RepoTable({ rows, now }: { rows: RepoRow[]; now: number }) {
                     {rows.map((r) => (
                         <tr key={r.id}>
                             <td className={td}>
-                                <Link href={`/?repos=${r.id}`} className="font-semibold text-blue-700 hover:text-blue-900">
+                                <Link href={`/issues?repos=${r.id}`} className="font-semibold text-blue-700 hover:text-blue-900">
                                     {r.name}
                                 </Link>{' '}
                                 <span className="text-xs text-gray-600">{r.private ? 'private' : 'public'}</span>
