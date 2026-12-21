@@ -20,14 +20,14 @@ export function BoardLane({ lane, openIssueId, onOpen, cardRef }: BoardLaneProps
     return (
         <section
             aria-label={`${lane.name} column`}
-            className={`flex w-[280px] shrink-0 flex-col gap-2.5 rounded-xl p-3 ${isOver ? 'bg-blue-50' : 'bg-gray-100'}`}
+            className={`flex max-h-[calc(100dvh-6rem)] w-[280px] shrink-0 flex-col gap-2.5 rounded-xl p-3 min-[780px]:max-h-full ${isOver ? 'bg-blue-50' : 'bg-gray-100'}`}
         >
             <div className="flex items-center justify-between gap-2 px-1 pt-1">
                 <h2 className="truncate text-sm font-semibold">{lane.name}</h2>
                 <span className="shrink-0 text-xs text-gray-600">{lane.role === 'Done' ? `Last 14 days · ${lane.total}` : lane.total}</span>
             </div>
             <SortableContext id={laneDropId(lane.id)} items={lane.cards.map((c) => c.issueId)} strategy={verticalListSortingStrategy}>
-                <div ref={setNodeRef} className="flex min-h-16 flex-col gap-2.5">
+                <div ref={setNodeRef} className="-m-1 flex min-h-16 flex-col gap-2.5 overflow-y-auto p-1">
                     {lane.cards.map((card) => (
                         <BoardCard key={card.issueId} card={card} open={card.issueId === openIssueId} onOpen={onOpen} cardRef={cardRef} />
                     ))}

@@ -269,7 +269,8 @@ export function BoardView() {
     const returnTo = params.toString() ? `${pathname}?${params.toString()}` : pathname;
 
     return (
-        <div className="flex flex-col gap-5">
+        // On a wide screen the board fills the window below main's padding, so the lane row and its scrollbar stay on screen.
+        <div className="flex flex-col gap-5 min-[780px]:h-[calc(100dvh-4rem)]">
             <div className="flex flex-wrap items-baseline justify-between gap-3">
                 <h1 ref={headingRef} tabIndex={-1} className="text-[28px] font-bold outline-none">
                     Board
@@ -301,8 +302,8 @@ export function BoardView() {
                     onDragEnd={onDragEnd}
                     onDragCancel={onDragCancel}
                 >
-                    <div className="overflow-x-auto pb-2">
-                        <div className="flex items-start gap-4">
+                    <div className="min-h-0 flex-1 overflow-x-auto pb-2">
+                        <div className="flex h-full items-start gap-4">
                             {board.columns.map((lane) => (
                                 <BoardLane key={lane.id} lane={lane} openIssueId={issueParam} onOpen={open} cardRef={cardRef} />
                             ))}
