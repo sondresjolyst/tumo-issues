@@ -15,15 +15,27 @@ public sealed class IssueFilterQueryValidator : AbstractValidator<IssueFilterQue
 {
     public IssueFilterQueryValidator()
     {
-        RuleFor(q => q.RepoIds)
-            .Must(ids => IssueFilters.Split(ids).All(id => long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out _)))
-            .WithMessage("Repository IDs must be numbers.")
-            .Must(ids => IssueFilters.Split(ids).Length <= IssueFilters.MaxRepoIds)
-            .WithMessage($"At most {IssueFilters.MaxRepoIds} repositories.");
-        RuleFor(q => q.Labels)
-            .Must(labels => IssueFilters.Split(labels).Length <= IssueFilters.MaxLabels)
-            .WithMessage($"At most {IssueFilters.MaxLabels} labels.");
+        RuleFor(q => q.RepoIds).ValidRepoIds();
+        RuleFor(q => q.Labels).ValidLabels();
+        RuleFor(q => q.Q).ValidSearch();
     }
+}
+
+/// <summary>The rules for the filter fields, shared by every query that carries them.</summary>
+public static class IssueFilterRules
+{
+    public static IRuleBuilderOptions<T, string?> ValidRepoIds<T>(this IRuleBuilder<T, string?> rule) => rule
+        .Must(ids => IssueFilters.Split(ids).All(id => long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out _)))
+        .WithMessage("Repository IDs must be numbers.")
+        .Must(ids => IssueFilters.Split(ids).Length <= IssueFilters.MaxRepoIds)
+        .WithMessage($"At most {IssueFilters.MaxRepoIds} repositories.");
+
+    public static IRuleBuilderOptions<T, string?> ValidLabels<T>(this IRuleBuilder<T, string?> rule) => rule
+        .Must(labels => IssueFilters.Split(labels).Length <= IssueFilters.MaxLabels)
+        .WithMessage($"At most {IssueFilters.MaxLabels} labels.");
+
+    public static IRuleBuilderOptions<T, string?> ValidSearch<T>(this IRuleBuilder<T, string?> rule) => rule
+        .MaximumLength(IssueFilters.MaxSearchLength);
 }
 
 /// <summary>Applies <see cref="IssueFilterQuery"/> to issues, the same way on every page.</summary>
@@ -31,6 +43,7 @@ public static class IssueFilters
 {
     public const int MaxRepoIds = 50;
     public const int MaxLabels = 50;
+    public const int MaxSearchLength = 200;
 
     public static string[] Split(string? list) =>
         list?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
