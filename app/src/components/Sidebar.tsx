@@ -45,7 +45,7 @@ export function Sidebar({ untriagedCount, login, monitorUrl, onSignOut }: Sideba
     return (
         <nav
             aria-label="Main"
-            className="box-border flex max-w-full flex-[1_1_220px] flex-col gap-6 border-b border-gray-200 min-[780px]:border-b-0 min-[780px]:border-r bg-white px-4 py-6 min-[780px]:sticky min-[780px]:top-0 min-[780px]:h-screen min-[780px]:self-start min-[780px]:overflow-y-auto"
+            className="box-border flex w-full flex-col min-[780px]:w-[220px] min-[780px]:shrink-0 gap-6 border-b border-gray-200 min-[780px]:border-b-0 min-[780px]:border-r bg-white px-4 py-6 min-[780px]:sticky min-[780px]:top-0 min-[780px]:h-dvh min-[780px]:self-start min-[780px]:overflow-y-auto"
         >
             <div className="px-2 text-lg font-bold">Tumo Issues</div>
             <div className="flex flex-col gap-1">

@@ -13,7 +13,7 @@ function Shell({ children }: { children: React.ReactNode }) {
     const login = useGitHubLogin(!session?.error);
 
     return (
-        <div className="flex min-h-screen flex-wrap content-start bg-gray-50 text-gray-900">
+        <div className="flex min-h-dvh flex-col bg-gray-50 text-gray-900 min-[780px]:flex-row">
             <Sidebar
                 untriagedCount={count}
                 login={login}
@@ -21,7 +21,7 @@ function Shell({ children }: { children: React.ReactNode }) {
                 onSignOut={() => void signOut({ callbackUrl: '/login' })}
             />
             <UntriagedProvider refresh={refresh}>
-                <main className="min-w-0 flex-[999_1_560px] p-8">{children}</main>
+                <main className="min-w-0 flex-1 p-8">{children}</main>
             </UntriagedProvider>
         </div>
     );
