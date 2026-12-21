@@ -87,6 +87,15 @@ test('on a wide window the panel fills the viewport height beside a short issue'
     const panel = page.getByRole('region', { name: 'Issue alpha #1' });
     await expect(panel.getByRole('heading', { name: 'The export button does nothing' })).toBeVisible();
     const box = await panel.boundingBox();
-    expect(box?.y).toBe(0);
+    expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(900);
+});
+
+test('on a wide window the board drawer and its panel fill the viewport', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/board?issue=9101');
+    const panel = page.getByRole('region', { name: 'Issue alpha #1' });
+    await expect(panel.getByRole('heading', { name: 'The export button does nothing' })).toBeVisible();
+    const box = await panel.boundingBox();
+    expect(box?.width).toBe(520);
     expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(900);
 });

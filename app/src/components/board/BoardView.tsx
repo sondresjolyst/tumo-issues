@@ -313,7 +313,7 @@ export function BoardView() {
             )}
 
             {issueParam !== null && (
-                <div className="fixed inset-y-0 right-0 z-30 flex w-full flex-col overflow-y-auto bg-white shadow-[0_0_32px_rgba(17,24,39,.18)] min-[780px]:w-[520px]">
+                <div className="fixed inset-y-0 right-0 z-30 flex w-full flex-col overflow-y-auto bg-white [&>section]:min-[1140px]:self-stretch shadow-[0_0_32px_rgba(17,24,39,.18)] min-[780px]:w-[520px]">
                     <IssuePanel
                         key={issueParam}
                         issueId={issueParam}
