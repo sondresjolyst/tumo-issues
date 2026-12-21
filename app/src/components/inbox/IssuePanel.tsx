@@ -239,7 +239,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         <section
             ref={ref}
             aria-label={label}
-            className="box-border flex min-w-0 flex-[1_1_420px] flex-col gap-5 self-stretch border-t border-gray-200 bg-white p-7 min-[1140px]:sticky min-[1140px]:top-0 min-[1140px]:max-h-screen min-[1140px]:overflow-y-auto min-[1140px]:border-t-0 min-[1140px]:border-l"
+            className="box-border flex min-w-0 flex-[1_1_420px] flex-col gap-5 self-stretch border-t border-gray-200 bg-white p-7 min-[1140px]:sticky min-[1140px]:top-0 min-[1140px]:h-dvh min-[1140px]:self-start min-[1140px]:overflow-y-auto min-[1140px]:border-t-0 min-[1140px]:border-l"
         >
             <div className="flex items-center justify-between gap-3">
                 <div className="text-[13px] text-gray-600">{detail ? `${detail.repoName} #${detail.number}` : ''}</div>
