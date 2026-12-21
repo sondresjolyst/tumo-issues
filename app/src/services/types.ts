@@ -113,3 +113,39 @@ export interface SyncStatusDto {
     lastWebhookAt: string | null;
     lastCatchUpAt: string | null;
 }
+
+export interface BoardCard {
+    issueId: number;
+    repositoryId: number;
+    repoName: string;
+    number: number;
+    title: string;
+    state: IssueState;
+    priority: Priority;
+    labels: IssueLabel[];
+    authorLogin: string;
+    authorIsBot: boolean;
+    rank: string;
+}
+
+export interface BoardLane {
+    id: number;
+    name: string;
+    role: BoardColumnRole;
+    total: number;
+    cards: BoardCard[];
+}
+
+export interface Board {
+    columns: BoardLane[];
+    openCount: number;
+    repoCount: number;
+}
+
+/** A label name across repos, counted over open issues. */
+export interface LabelGroup {
+    name: string;
+    color: string;
+    open: number;
+    repos: number;
+}

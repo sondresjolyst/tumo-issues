@@ -1,35 +1,42 @@
 import { useState } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { RepoMultiSelect } from '@/components/inbox/RepoMultiSelect';
+import { MultiSelect, type MultiSelectProps } from '@/components/MultiSelect';
 
 const repos = [
-    { id: 1, name: 'garge-app' },
-    { id: 2, name: 'garge-api' },
-    { id: 3, name: 'altinnendata-app' },
-    { id: 4, name: 'nstuning-app' },
+    { value: 1, label: 'garge-app' },
+    { value: 2, label: 'garge-api' },
+    { value: 3, label: 'altinnendata-app' },
+    { value: 4, label: 'nstuning-app' },
 ];
 
-describe('RepoMultiSelect', () => {
-    it('repo multi-select shows two names and a count', () => {
-        const { rerender } = render(<RepoMultiSelect repos={repos} selected={[]} onChange={() => {}} />);
+type Props = Omit<MultiSelectProps<number>, 'label' | 'noneText' | 'options'> & { repos: MultiSelectProps<number>['options'] };
+
+/** The Repos picker the inbox uses. */
+function RepoPicker({ repos: options, ...rest }: Props) {
+    return <MultiSelect label="Repos" noneText="All repos" options={options} {...rest} />;
+}
+
+describe('MultiSelect', () => {
+    it('multi-select shows two names and a count', () => {
+        const { rerender } = render(<RepoPicker repos={repos} selected={[]} onChange={() => {}} />);
         expect(screen.getByRole('button', { name: /Repos/ })).toHaveTextContent('All repos');
 
-        rerender(<RepoMultiSelect repos={repos} selected={[1]} onChange={() => {}} />);
+        rerender(<RepoPicker repos={repos} selected={[1]} onChange={() => {}} />);
         expect(screen.getByRole('button', { name: /Repos/ })).toHaveTextContent(/^garge-app$/);
 
-        rerender(<RepoMultiSelect repos={repos} selected={[4, 3, 2, 1]} onChange={() => {}} />);
+        rerender(<RepoPicker repos={repos} selected={[4, 3, 2, 1]} onChange={() => {}} />);
         // Names in list order, then the rest as a count.
         expect(screen.getByRole('button', { name: /Repos/ })).toHaveTextContent(/^garge-app, garge-api \+2$/);
     });
 
     it('never reads as all repos while a filter is on', () => {
-        const { rerender } = render(<RepoMultiSelect repos={[]} loading selected={[1, 2]} onChange={() => {}} />);
+        const { rerender } = render(<RepoPicker repos={[]} loading selected={[1, 2]} onChange={() => {}} />);
         expect(screen.getByRole('button', { name: /Repos/ })).toHaveTextContent(/^Loading$/);
         // IDs from the URL that match no listed repo still count.
-        rerender(<RepoMultiSelect repos={repos} selected={[98, 99]} onChange={() => {}} />);
+        rerender(<RepoPicker repos={repos} selected={[98, 99]} onChange={() => {}} />);
         expect(screen.getByRole('button', { name: /Repos/ })).toHaveTextContent(/^2 repos$/);
-        rerender(<RepoMultiSelect repos={repos} selected={[1, 99]} onChange={() => {}} />);
+        rerender(<RepoPicker repos={repos} selected={[1, 99]} onChange={() => {}} />);
         expect(screen.getByRole('button', { name: /Repos/ })).toHaveTextContent(/^garge-app \+1$/);
     });
 
@@ -37,7 +44,7 @@ describe('RepoMultiSelect', () => {
         const user = userEvent.setup();
         render(
             <>
-                <RepoMultiSelect repos={repos} selected={[]} onChange={() => {}} />
+                <RepoPicker repos={repos} selected={[]} onChange={() => {}} />
                 <button type="button">Elsewhere</button>
             </>,
         );
@@ -52,7 +59,7 @@ describe('RepoMultiSelect', () => {
     it('finds, selects all and clears', async () => {
         const user = userEvent.setup();
         const onChange = vi.fn();
-        render(<RepoMultiSelect repos={repos} selected={[2]} onChange={onChange} />);
+        render(<RepoPicker repos={repos} selected={[2]} onChange={onChange} />);
         await user.click(screen.getByRole('button', { name: /Repos/ }));
 
         await user.type(screen.getByRole('searchbox', { name: 'Find repo' }), 'garge');
@@ -74,7 +81,7 @@ describe('RepoMultiSelect', () => {
         // The URL behind the filter updates later than the click, as a router transition does.
         function Slow() {
             const [ids, setIds] = useState<number[]>([]);
-            return <RepoMultiSelect repos={repos} selected={ids} onChange={(next) => setTimeout(() => setIds(next), 200)} />;
+            return <RepoPicker repos={repos} selected={ids} onChange={(next) => setTimeout(() => setIds(next), 200)} />;
         }
         render(<Slow />);
         await user.click(screen.getByRole('button', { name: /Repos/ }));

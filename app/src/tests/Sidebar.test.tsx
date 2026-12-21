@@ -13,7 +13,7 @@ describe('Sidebar', () => {
 
     it('disables future pages with a reason', () => {
         render(<Sidebar {...base} />);
-        for (const name of ['Board', 'Labels', 'Rules', 'Settings']) {
+        for (const name of ['Labels', 'Rules', 'Settings']) {
             const item = screen.getByText(name).closest('[aria-disabled]');
             expect(item).not.toBeNull();
             expect(item).toHaveAttribute('aria-disabled', 'true');
@@ -22,6 +22,7 @@ describe('Sidebar', () => {
             expect(item).toHaveAccessibleDescription('Coming soon');
         }
         expect(screen.getByRole('link', { name: /Inbox/ })).toHaveAttribute('href', '/');
+        expect(screen.getByRole('link', { name: 'Board' })).toHaveAttribute('href', '/board');
         expect(screen.getByRole('link', { name: 'Repos' })).toHaveAttribute('href', '/repos');
     });
 

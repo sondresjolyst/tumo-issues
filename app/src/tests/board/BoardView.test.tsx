@@ -1,0 +1,119 @@
+import { createElement, type ComponentProps } from 'react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { DndContext } from '@dnd-kit/core';
+import { toast } from 'sonner';
+import { BoardView } from '@/components/board/BoardView';
+import { getBoard, getColumns, moveBoardCard } from '@/services/board';
+import { getIssue } from '@/services/issues';
+import { getLabels } from '@/services/labels';
+import { getRepos } from '@/services/repos';
+import { nav } from '../inbox/navigation';
+import { coded, columns, issue, repos } from '../inbox/fixtures';
+import { board, card } from './fixtures';
+
+type DndProps = ComponentProps<typeof DndContext>;
+const dnd = vi.hoisted(() => ({ props: null as DndProps | null }));
+
+// The real context, with its handlers kept so a test can drop a card without pointer geometry, which jsdom lacks.
+vi.mock('@dnd-kit/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@dnd-kit/core')>();
+    return {
+        ...actual,
+        DndContext: (props: DndProps) => {
+            dnd.props = props;
+            return createElement(actual.DndContext, props);
+        },
+    };
+});
+vi.mock('next/navigation', async () => (await import('../inbox/navigation')).navigationMock());
+vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }));
+vi.mock('@/services/board', () => ({ getBoard: vi.fn(), moveBoardCard: vi.fn(), getColumns: vi.fn() }));
+vi.mock('@/services/labels', () => ({ getLabels: vi.fn() }));
+vi.mock('@/services/repos', () => ({ getRepos: vi.fn(), getRepoLabels: vi.fn() }));
+vi.mock('@/services/issues', () => ({
+    getIssue: vi.fn(),
+    savePlan: vi.fn(),
+    postComment: vi.fn(),
+    setIssueState: vi.fn(),
+    setIssueLabels: vi.fn(),
+}));
+
+// Inbox holds 11 and 12, Next holds 21, Done holds closed 41.
+const start = () => board([[card(11), card(12)], [card(21)], [], [card(41, { state: 'Closed' })]]);
+
+const laneIds = (name: string) =>
+    within(screen.getByRole('region', { name: `${name} column` }))
+        .queryAllByRole('button')
+        .map((b) => b.getAttribute('data-issue-id'));
+
+/** Drops card 11 on card 21, the top of Next. */
+const dropOnNext = async () => {
+    await act(async () => {
+        dnd.props!.onDragStart?.({ active: { id: 11 } } as never);
+        dnd.props!.onDragEnd?.({ active: { id: 11 }, over: { id: 21 } } as never);
+    });
+};
+
+describe('BoardView', () => {
+    beforeEach(() => {
+        nav.set('');
+        nav.replace.mockClear();
+        dnd.props = null;
+        vi.mocked(getBoard).mockReset().mockResolvedValue(start());
+        vi.mocked(moveBoardCard).mockReset();
+        vi.mocked(getColumns).mockReset().mockResolvedValue(columns);
+        vi.mocked(getLabels).mockReset().mockResolvedValue([]);
+        vi.mocked(getRepos).mockReset().mockResolvedValue(repos);
+        vi.mocked(getIssue).mockReset().mockResolvedValue(issue());
+        vi.mocked(toast).mockClear();
+        vi.mocked(toast.error).mockClear();
+    });
+
+    it('a conflicting move reloads the board and says so', async () => {
+        vi.mocked(moveBoardCard).mockRejectedValue(coded('boardConflict'));
+        render(<BoardView />);
+        await screen.findByText('Issue 11');
+        expect(getBoard).toHaveBeenCalledTimes(1);
+
+        await dropOnNext();
+
+        expect(moveBoardCard).toHaveBeenCalledWith(11, { columnId: 2, aboveIssueId: null, belowIssueId: 21 });
+        await waitFor(() => expect(getBoard).toHaveBeenCalledTimes(2));
+        expect(toast).toHaveBeenCalledWith('The board changed. It shows the latest order now.');
+        expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('a failed move puts the card back', async () => {
+        let fail: (err: unknown) => void = () => {};
+        vi.mocked(moveBoardCard).mockReturnValue(new Promise((_, reject) => (fail = reject)));
+        render(<BoardView />);
+        await screen.findByText('Issue 11');
+
+        await dropOnNext();
+        // The card moves at once.
+        expect(laneIds('Next')).toEqual(['11', '21']);
+
+        await act(async () => fail(coded('githubUnavailable')));
+        expect(laneIds('Inbox')).toEqual(['11', '12']);
+        expect(laneIds('Next')).toEqual(['21']);
+        expect(toast.error).toHaveBeenCalledWith('GitHub is not answering. Try again soon.');
+        expect(getBoard).toHaveBeenCalledTimes(1);
+
+        // A closed card opens the panel but cannot be dragged.
+        const closed = screen.getByRole('button', { name: /Issue 41/ });
+        expect(closed).not.toHaveAttribute('aria-roledescription');
+        expect(screen.getByRole('button', { name: /Issue 11/ })).toHaveAttribute('aria-roledescription');
+    });
+
+    it('clicking a card opens the issue panel and puts the issue in the url', async () => {
+        const user = userEvent.setup();
+        nav.set('repos=1');
+        render(<BoardView />);
+        await user.click(await screen.findByRole('button', { name: /Issue 11/ }));
+
+        expect(nav.query.get('issue')).toBe('11');
+        expect(nav.query.get('repos')).toBe('1');
+        expect(await screen.findByRole('region', { name: 'Issue garge-app #212' })).toBeInTheDocument();
+    });
+});

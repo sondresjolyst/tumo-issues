@@ -20,6 +20,8 @@ export interface IssuePanelProps {
     githubSignInNeeded: boolean;
     onGitHubSignInNeeded: () => void;
     onClose: () => void;
+    /** Called after a saved plan, state or label change, so a page showing the issue can reload. */
+    onChanged?: () => void;
     ref?: Ref<HTMLElement>;
 }
 
@@ -43,7 +45,7 @@ const badgeClass = 'rounded-full bg-gray-100 px-2 text-xs text-gray-700';
 type Pending = 'comment' | 'state' | null;
 
 /** The issue beside the inbox, where the owner plans it and acts on it on GitHub. */
-export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSignInNeeded, onClose, ref }: IssuePanelProps) {
+export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSignInNeeded, onClose, onChanged, ref }: IssuePanelProps) {
     const [detail, setDetail] = useState<IssueDetail | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [columns, setColumns] = useState<BoardColumn[] | null>(null);
@@ -153,6 +155,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                 // The server holds this plan now, so a later failure falls back to it.
                 confirmedPlan.current = planOf(saved);
                 if (ticket === planTicket.current) applyPlan(saved);
+                onChanged?.();
             } catch (err) {
                 if (ticket !== planTicket.current) return;
                 const kept = confirmedPlan.current;
@@ -196,6 +199,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         setActionError(null);
         try {
             showDetail(await setIssueState(issueId, detail.state === 'Open' ? 'Closed' : 'Open'));
+            onChanged?.();
         } catch (err) {
             failed(err, 'Could not change the issue.');
         } finally {
@@ -207,6 +211,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         setActionError(null);
         try {
             showDetail(await setIssueLabels(issueId, labels));
+            onChanged?.();
             return true;
         } catch (err) {
             failed(err, 'Could not save the labels.');

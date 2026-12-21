@@ -55,7 +55,7 @@ export function Sidebar({ untriagedCount, login, monitorUrl, onSignOut }: Sideba
                         <span className="rounded-full bg-blue-700 px-2 py-px text-xs text-white">{untriagedCount}</span>
                     )}
                 </Link>
-                <DisabledItem label="Board" />
+                <Link {...linkProps('/board')}>Board</Link>
                 <Link {...linkProps('/repos')}>Repos</Link>
                 <DisabledItem label="Labels" />
                 <DisabledItem label="Rules" />
