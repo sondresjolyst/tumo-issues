@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.1](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.3.0...app-v0.3.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **app:** keep the issue panel full height beside the list ([#13](https://github.com/sondresjolyst/tumo-issues/issues/13)) ([51bf7ad](https://github.com/sondresjolyst/tumo-issues/commit/51bf7adf7a05b2a3382cd5bbd07b3a74c069249a))
+* **app:** scroll board lanes inside the viewport ([#12](https://github.com/sondresjolyst/tumo-issues/issues/12)) ([2a734f8](https://github.com/sondresjolyst/tumo-issues/commit/2a734f8ca20a5afb2c1db28aed35568e98ddfda4))
+
 ## [0.3.0](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.2.1...app-v0.3.0) (2026-12-21)
 
 
