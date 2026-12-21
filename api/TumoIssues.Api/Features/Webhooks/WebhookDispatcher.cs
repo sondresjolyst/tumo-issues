@@ -79,6 +79,8 @@ public sealed partial class WebhookDispatcher(
             if (!syncQueue.TryEnqueue(repositoryId))
                 LogQueueFull(logger, repositoryId);
         }
+        if (eventName == "installation" && payload.TryGetProperty("action", out var action) && RepositoryEventHandler.StartsFullSync(action.GetString() ?? ""))
+            syncQueue.RequestFullRun();
         return WebhookOutcome.Handled;
     }
 

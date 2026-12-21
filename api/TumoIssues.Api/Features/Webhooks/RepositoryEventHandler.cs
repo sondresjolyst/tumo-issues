@@ -67,8 +67,13 @@ public sealed class RepositoryEventHandler(AppDbContext db, IssueWriter writer, 
         }
     }
 
+    /// <summary>A new or unsuspended installation has nothing synced yet, so the caller starts a full run for it.</summary>
+    public static bool StartsFullSync(string action) => action is "created" or "unsuspend";
+
     public async Task<bool> HandleInstallationAsync(string action, CancellationToken ct)
     {
+        if (StartsFullSync(action))
+            return true;
         if (action != "deleted")
             return false;
         await writer.MarkRepositoriesRemovedAsync(_ => true, time.GetUtcNow(), ct);

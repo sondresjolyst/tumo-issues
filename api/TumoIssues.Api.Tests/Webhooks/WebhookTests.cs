@@ -379,6 +379,17 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.Equal(RepositoryId, queued);
     }
 
+    [Theory]
+    [InlineData("created")]
+    [InlineData("unsuspend")]
+    public async Task Installation_start_requests_a_full_sync(string action)
+    {
+        var response = await PostAsync("installation-created.json", p => p["action"] = action);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(factory.Services.GetRequiredService<SyncQueue>().TryTakeFullRunRequest());
+    }
+
     [Fact]
     public async Task Event_for_a_repository_of_someone_else_is_ignored()
     {

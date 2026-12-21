@@ -397,6 +397,39 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
         Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
     }
 
+    [Fact]
+    public async Task Full_run_request_syncs_without_waiting_for_the_interval()
+    {
+        // The start-up run sees no repositories, so only the requested run can bring the new one in.
+        var listings = 0;
+        factory.GitHub.Map(HttpMethod.Get, "/installation/repositories", _ =>
+        {
+            var repositories = Interlocked.Increment(ref listings) == 1 ? [] : new[] { RepoA };
+            return FakeGitHub.Json(new { total_count = repositories.Length, repositories });
+        });
+        Serve(RepoA, [Issue(RepoA, 1, Customer, T0.AddDays(-2))]);
+        await using var host = factory.WithWebHostBuilder(b => b
+            .UseSetting("Sync:Interval", "1.00:00:00")
+            .ConfigureServices(s => s.AddHostedService<CatchUpService>()));
+        var queue = host.Services.GetRequiredService<SyncQueue>();
+
+        // Waits for the start-up run, so the request cannot be taken for part of it.
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (Volatile.Read(ref listings) < 1)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The start-up run did not happen.");
+            await Task.Delay(50, Ct);
+        }
+        queue.RequestFullRun();
+
+        while (await LastSyncedAtAsync(RepoA) is null)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The requested full run did not happen.");
+            await Task.Delay(50, Ct);
+        }
+        Assert.Equal(T0, await LastSyncedAtAsync(RepoA));
+    }
+
     /// <summary>Fails every save that writes an issue of one repository, as a broken row or a lost connection would.</summary>
     private sealed class IssueWriteFails(long repositoryId) : SaveChangesInterceptor
     {
