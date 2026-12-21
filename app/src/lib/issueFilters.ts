@@ -46,3 +46,13 @@ export function issueFiltersToParams(filters: IssueFilters, base: URLSearchParam
     put('hideBots', filters.hideBots ? '1' : '');
     return next;
 }
+
+/** The API query for the filters. Lists repeat their key, one value each, so a comma in a label name stays in it. */
+export function issueFiltersToQuery(filters: IssueFilters): URLSearchParams {
+    const query = new URLSearchParams();
+    for (const id of filters.repoIds) query.append('repoIds', String(id));
+    for (const label of filters.labels) query.append('labels', label);
+    if (filters.q.trim()) query.set('q', filters.q.trim());
+    if (filters.hideBots) query.set('hideBots', 'true');
+    return query;
+}

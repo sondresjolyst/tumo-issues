@@ -329,7 +329,7 @@ export function BoardView() {
                     onDragEnd={onDragEnd}
                     onDragCancel={onDragCancel}
                 >
-                    <div className="-mx-8 overflow-x-auto px-8 pb-2">
+                    <div className="overflow-x-auto pb-2">
                         <div className="flex items-start gap-4">
                             {board.columns.map((lane) => (
                                 <BoardLane key={lane.id} lane={lane} openIssueId={issueParam} onOpen={open} cardRef={cardRef} />
