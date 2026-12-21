@@ -80,3 +80,13 @@ test('with the GitHub tokens gone the panel asks to sign in again', async ({ pag
         { method: 'POST', path: '/repos/owner/beta/issues/1/comments', body: { body: 'A fix is ready to try.' }, login: 'owner' },
     ]);
 });
+
+test('on a wide window the panel fills the viewport height beside a short issue', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/?issue=9101');
+    const panel = page.getByRole('region', { name: 'Issue alpha #1' });
+    await expect(panel.getByRole('heading', { name: 'The export button does nothing' })).toBeVisible();
+    const box = await panel.boundingBox();
+    expect(box?.y).toBe(0);
+    expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(900);
+});
