@@ -1,6 +1,7 @@
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using TumoIssues.Api.Features.Board;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
@@ -8,7 +9,7 @@ using TumoIssues.Api.Sync;
 
 namespace TumoIssues.Api.Features.Issues;
 
-public sealed record PlanRequest(string Column, Priority Priority, string? Note);
+public sealed record PlanRequest(long ColumnId, Priority Priority, string? Note);
 
 public sealed record CommentRequest(string Body);
 
@@ -20,12 +21,10 @@ public sealed class PlanRequestValidator : AbstractValidator<PlanRequest>
 {
     public const int MaxNote = 4000;
 
-    public static readonly string[] Columns = [IssueWriter.InboxColumn, "Next", "Doing", IssueWriter.DoneColumn];
-
-    public PlanRequestValidator()
+    public PlanRequestValidator(AppDbContext db)
     {
-        RuleFor(r => r.Column).Must(c => c is not null && Columns.Contains(c, StringComparer.Ordinal))
-            .WithMessage("The column must be one of " + string.Join(", ", Columns) + ".");
+        RuleFor(r => r.ColumnId).MustAsync((id, ct) => db.BoardColumns.AnyAsync(c => c.Id == id, ct))
+            .WithMessage("The column does not exist.");
         RuleFor(r => r.Priority).IsInEnum();
         RuleFor(r => r.Note).MaximumLength(MaxNote);
     }
@@ -76,20 +75,25 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         where i.Id == id && !i.IsPullRequest && i.DeletedAt == null && r.RemovedAt == null
         select new Target(r.Id, r.FullName, i.Number)).SingleOrDefaultAsync(ct);
 
-    private static async Task<IResult> PlanAsync(long id, PlanRequest request, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> PlanAsync(long id, PlanRequest request, AppDbContext db, BoardRanks ranks, CancellationToken ct)
     {
         if (await FindTargetAsync(db, id, ct) is null)
             return Results.NotFound();
 
         var plan = await db.PlanItems.SingleOrDefaultAsync(p => p.IssueId == id, ct);
-        if (plan is null)
+        // A new plan item counts as a changed column, so both go to the top of the chosen column.
+        if (plan is null || plan.ColumnId != request.ColumnId)
         {
-            plan = new PlanItem { IssueId = id };
-            db.PlanItems.Add(plan);
+            var rank = await ranks.TopOfAsync(request.ColumnId, ct);
+            if (plan is null)
+            {
+                plan = new PlanItem { IssueId = id };
+                db.PlanItems.Add(plan);
+            }
+            plan.PreviousColumnId = null;
+            plan.ColumnId = request.ColumnId;
+            plan.Rank = rank;
         }
-        if (plan.Column != request.Column)
-            plan.PreviousColumn = null;
-        plan.Column = request.Column;
         plan.Priority = request.Priority;
         plan.Note = string.IsNullOrEmpty(request.Note) ? null : request.Note;
         try
@@ -101,7 +105,7 @@ public sealed partial class IssueActionEndpoints : IEndpoint
             // The plan changed meanwhile, or its first save raced with the sync adding the same plan, so the owner saves again.
             return Results.Json(new { code = "planConflict" }, statusCode: StatusCodes.Status409Conflict);
         }
-        return Results.Ok(new PlanDto(plan.Column, plan.PreviousColumn, plan.Priority, plan.Note, plan.Rank));
+        return Results.Ok(new PlanDto(plan.ColumnId, plan.PreviousColumnId, plan.Priority, plan.Note, plan.Rank));
     }
 
     private static async Task<IResult> CommentAsync(

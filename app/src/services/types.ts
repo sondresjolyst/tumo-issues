@@ -4,8 +4,8 @@ export type InboxKind = 'IssueOpened' | 'CommentCreated';
 export type IssueState = 'Open' | 'Closed';
 export type Priority = 'High' | 'Normal' | 'Low';
 export type InboxShow = 'all' | 'issues' | 'comments';
+export type BoardColumnRole = 'None' | 'Inbox' | 'Done';
 
-export const COLUMNS = ['Inbox', 'Next', 'Doing', 'Done'] as const;
 export const PRIORITIES: readonly Priority[] = ['High', 'Normal', 'Low'];
 
 export interface IssueLabel {
@@ -46,9 +46,17 @@ export interface IssueComment {
     createdAt: string;
 }
 
+export interface BoardColumn {
+    id: number;
+    name: string;
+    role: BoardColumnRole;
+    position: number;
+    cardCount: number;
+}
+
 export interface Plan {
-    column: string;
-    previousColumn: string | null;
+    columnId: number;
+    previousColumnId: number | null;
     priority: Priority;
     note: string | null;
     rank: string;
@@ -72,7 +80,7 @@ export interface IssueDetail {
 }
 
 export interface PlanRequest {
-    column: string;
+    columnId: number;
     priority: Priority;
     note: string | null;
 }

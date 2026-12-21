@@ -1,4 +1,4 @@
-import type { InboxItem, InboxPage, IssueDetail, RepoList } from '@/services/types';
+import type { BoardColumn, InboxItem, InboxPage, IssueDetail, RepoList } from '@/services/types';
 
 export const item = (over: Partial<InboxItem> = {}): InboxItem => ({
     id: 1,
@@ -56,3 +56,11 @@ export const issue = (over: Partial<IssueDetail> = {}): IssueDetail => ({
 
 /** An error like the one app-kit's request throws for an API answer with a code. */
 export const coded = (code: string, message = 'Request failed.') => Object.assign(new Error(message), { errorCode: code });
+
+/** The default board columns. */
+export const columns: BoardColumn[] = [
+    { id: 1, name: 'Inbox', role: 'Inbox', position: 0, cardCount: 0 },
+    { id: 2, name: 'Next', role: 'None', position: 1, cardCount: 0 },
+    { id: 3, name: 'Doing', role: 'None', position: 2, cardCount: 0 },
+    { id: 4, name: 'Done', role: 'Done', position: 3, cardCount: 0 },
+];

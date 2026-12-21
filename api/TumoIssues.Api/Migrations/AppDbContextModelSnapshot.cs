@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261221163536_PlanItemConcurrencyToken";
+    public override string LastMigrationId => "20261221171717_BoardColumns";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -212,6 +212,65 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("RefreshTokens");
             });
 
+        modelBuilder.Entity("TumoIssues.Api.Models.BoardColumn", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+                NpgsqlPropertyBuilderExtensions.HasIdentityOptions(id, 5L, null, null, null, null, null);
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<int>("Position")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Role")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Role")
+                    .IsUnique()
+                    .HasFilter("\"Role\" <> 'None'");
+
+                b.ToTable("BoardColumns");
+
+                b.HasData(
+                    new
+                    {
+                        Id = 1L,
+                        Name = "Inbox",
+                        Position = 0,
+                        Role = "Inbox"
+                    },
+                    new
+                    {
+                        Id = 2L,
+                        Name = "Next",
+                        Position = 1,
+                        Role = "None"
+                    },
+                    new
+                    {
+                        Id = 3L,
+                        Name = "Doing",
+                        Position = 2,
+                        Role = "None"
+                    },
+                    new
+                    {
+                        Id = 4L,
+                        Name = "Done",
+                        Position = 3,
+                        Role = "Done"
+                    });
+            });
+
         modelBuilder.Entity("TumoIssues.Api.Models.Comment", b =>
             {
                 b.Property<long>("Id")
@@ -393,15 +452,14 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<long>("IssueId")
                     .HasColumnType("bigint");
 
-                b.Property<string>("Column")
-                    .IsRequired()
-                    .HasColumnType("text");
+                b.Property<long>("ColumnId")
+                    .HasColumnType("bigint");
 
                 b.Property<string>("Note")
                     .HasColumnType("text");
 
-                b.Property<string>("PreviousColumn")
-                    .HasColumnType("text");
+                b.Property<long?>("PreviousColumnId")
+                    .HasColumnType("bigint");
 
                 b.Property<string>("Priority")
                     .IsRequired()
@@ -409,7 +467,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<string>("Rank")
                     .IsRequired()
-                    .HasColumnType("text");
+                    .HasColumnType("text")
+                    .UseCollation("C");
 
                 b.Property<uint>("xmin")
                     .IsConcurrencyToken()
@@ -418,6 +477,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnName("xmin");
 
                 b.HasKey("IssueId");
+
+                b.HasIndex("PreviousColumnId");
+
+                b.HasIndex("ColumnId", "Rank");
 
                 b.ToTable("PlanItems");
             });
@@ -686,11 +749,22 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("TumoIssues.Api.Models.PlanItem", b =>
             {
+                b.HasOne("TumoIssues.Api.Models.BoardColumn", null)
+                    .WithMany()
+                    .HasForeignKey("ColumnId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
                 b.HasOne("TumoIssues.Api.Models.Issue", null)
                     .WithOne()
                     .HasForeignKey("TumoIssues.Api.Models.PlanItem", "IssueId")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
+
+                b.HasOne("TumoIssues.Api.Models.BoardColumn", null)
+                    .WithMany()
+                    .HasForeignKey("PreviousColumnId")
+                    .OnDelete(DeleteBehavior.Restrict);
             });
 
         modelBuilder.Entity("TumoIssues.Api.Models.SyncState", b =>

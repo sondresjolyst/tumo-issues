@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using TumoIssues.Api.Features.Board;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
@@ -12,11 +13,8 @@ namespace TumoIssues.Api.Sync;
 /// the owner's actions all write through it. Writing the same data twice changes nothing, and an update older than
 /// the stored one is skipped, because GitHub can deliver events out of order.
 /// </summary>
-public sealed class IssueWriter(AppDbContext db, IOptionsMonitor<OwnerOptions> owner)
+public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonitor<OwnerOptions> owner)
 {
-    public const string InboxColumn = "Inbox";
-    public const string DoneColumn = "Done";
-
     /// <summary>
     /// The <see cref="Issue.LastOtherActivityAt"/> of an issue that only the owner or bots have been active on.
     /// "No reply" holds when <see cref="Issue.LastOtherActivityAt"/> is later than <see cref="Issue.LastOwnerReplyAt"/>
@@ -86,9 +84,9 @@ public sealed class IssueWriter(AppDbContext db, IOptionsMonitor<OwnerOptions> o
                 LastOwnerReplyAt = actor.IsOwner ? issue.CreatedAt : null,
             };
             Apply(stored, issue, actor);
-            db.Issues.Add(stored);
             if (!stored.IsPullRequest && stored.State == IssueState.Open)
-                db.PlanItems.Add(new PlanItem { IssueId = stored.Id, Column = InboxColumn, Priority = Priority.Normal });
+                db.PlanItems.Add(await NewPlanItemAsync(stored.Id, ct));
+            db.Issues.Add(stored);
             if (createInbox && !actor.IsOwner && !stored.IsPullRequest)
                 db.InboxEntries.Add(actor.InboxEntry(stored.Id, null, InboxKind.IssueOpened, issue.CreatedAt));
         }
@@ -206,31 +204,51 @@ public sealed class IssueWriter(AppDbContext db, IOptionsMonitor<OwnerOptions> o
     }
 
     /// <summary>
-    /// Closing moves the plan item to Done and keeps the column it left. Reopening moves it back there, or to Inbox,
-    /// unless the owner already moved it out of Done while it was closed.
+    /// Closing moves the plan item to the top of the Done column and keeps the column it left. Reopening moves it to
+    /// the top of that column, or of the Inbox column, unless the owner already moved it out of Done while it was closed.
     /// </summary>
     private async Task MovePlanItemAsync(Issue issue, CancellationToken ct)
     {
         var plan = await db.PlanItems.FindAsync([issue.Id], ct);
+        var doneId = await ColumnIdAsync(BoardColumnRole.Done, ct);
         if (issue.State == IssueState.Closed)
         {
-            if (plan is not null && plan.Column != DoneColumn)
+            if (plan is not null && plan.ColumnId != doneId)
             {
-                plan.PreviousColumn = plan.Column;
-                plan.Column = DoneColumn;
+                var rank = await ranks.TopOfAsync(doneId, ct);
+                plan.PreviousColumnId = plan.ColumnId;
+                plan.ColumnId = doneId;
+                plan.Rank = rank;
             }
             return;
         }
 
         if (plan is null)
         {
-            db.PlanItems.Add(new PlanItem { IssueId = issue.Id, Column = InboxColumn, Priority = Priority.Normal });
+            db.PlanItems.Add(await NewPlanItemAsync(issue.Id, ct));
             return;
         }
-        if (plan.Column == DoneColumn)
-            plan.Column = plan.PreviousColumn is { } previous && previous != DoneColumn ? previous : InboxColumn;
-        plan.PreviousColumn = null;
+        if (plan.ColumnId == doneId)
+        {
+            var target = plan.PreviousColumnId is { } previous && previous != doneId
+                ? previous
+                : await ColumnIdAsync(BoardColumnRole.Inbox, ct);
+            plan.Rank = await ranks.TopOfAsync(target, ct);
+            plan.ColumnId = target;
+        }
+        plan.PreviousColumnId = null;
     }
+
+    /// <summary>A plan item at the top of the Inbox column.</summary>
+    private async Task<PlanItem> NewPlanItemAsync(long issueId, CancellationToken ct)
+    {
+        var inboxId = await ColumnIdAsync(BoardColumnRole.Inbox, ct);
+        return new PlanItem { IssueId = issueId, ColumnId = inboxId, Priority = Priority.Normal, Rank = await ranks.TopOfAsync(inboxId, ct) };
+    }
+
+    /// <summary>The column with the role. The columns are found by role, so renaming them changes nothing here.</summary>
+    private Task<long> ColumnIdAsync(BoardColumnRole role, CancellationToken ct) =>
+        db.BoardColumns.Where(c => c.Role == role).Select(c => c.Id).SingleAsync(ct);
 
     /// <summary>Who did something. GitHub shows a deleted account as a null user.</summary>
     private sealed record Actor(long Id, string Login, bool IsBot, bool IsOwner)

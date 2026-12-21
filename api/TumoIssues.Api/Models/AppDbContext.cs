@@ -18,6 +18,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<Comment> Comments => Set<Comment>();
     public DbSet<InboxEntry> InboxEntries => Set<InboxEntry>();
     public DbSet<PlanItem> PlanItems => Set<PlanItem>();
+    public DbSet<BoardColumn> BoardColumns => Set<BoardColumn>();
     public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
     public DbSet<SyncState> SyncStates => Set<SyncState>();
 
@@ -64,12 +65,31 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             e.HasIndex(i => new { i.TriagedAt, i.OccurredAt });
         });
 
+        builder.Entity<BoardColumn>(e =>
+        {
+            // The seeded columns take IDs 1 to 4, so new ones start after them.
+            e.Property(c => c.Id).HasIdentityOptions(startValue: 5);
+            e.Property(c => c.Role).HasConversion<string>();
+            // A unique index on lower("Name") is added in the migration's SQL.
+            e.HasIndex(c => c.Role).IsUnique().HasFilter("\"Role\" <> 'None'");
+            e.HasData(
+                new BoardColumn { Id = 1, Name = "Inbox", Position = 0, Role = BoardColumnRole.Inbox },
+                new BoardColumn { Id = 2, Name = "Next", Position = 1, Role = BoardColumnRole.None },
+                new BoardColumn { Id = 3, Name = "Doing", Position = 2, Role = BoardColumnRole.None },
+                new BoardColumn { Id = 4, Name = "Done", Position = 3, Role = BoardColumnRole.Done });
+        });
+
         builder.Entity<PlanItem>(e =>
         {
             e.HasKey(p => p.IssueId);
             e.Property(p => p.Priority).HasConversion<string>();
+            // Rank keys compare by byte, the way RankKeys builds them.
+            e.Property(p => p.Rank).UseCollation("C");
             e.Property<uint>("xmin").HasColumnType("xid").ValueGeneratedOnAddOrUpdate().IsConcurrencyToken();
             e.HasOne<Issue>().WithOne().HasForeignKey<PlanItem>(p => p.IssueId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<BoardColumn>().WithMany().HasForeignKey(p => p.ColumnId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<BoardColumn>().WithMany().HasForeignKey(p => p.PreviousColumnId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(p => new { p.ColumnId, p.Rank });
         });
 
         builder.Entity<WebhookDelivery>(e =>

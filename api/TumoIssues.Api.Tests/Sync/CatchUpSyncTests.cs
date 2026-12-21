@@ -96,7 +96,7 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
         Assert.Equal(IssueState.Closed, issues[1].State);
         var plan = Assert.Single(await QueryAsync(db => db.PlanItems.ToListAsync(Ct)));
         Assert.Equal(issues[0].Id, plan.IssueId);
-        Assert.Equal(IssueWriter.InboxColumn, plan.Column);
+        Assert.Equal(1L, plan.ColumnId);
         Assert.Equal(issues[0].Id, (await QueryAsync(db => db.Comments.SingleAsync(Ct))).IssueId);
         Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
         Assert.Equal(T0, await LastSyncedAtAsync(RepoA));

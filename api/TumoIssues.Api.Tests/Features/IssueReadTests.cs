@@ -37,7 +37,7 @@ public sealed class IssueReadTests(ApiFactory factory) : IClassFixture<ApiFactor
             db.Comments.AddRange(
                 ReadSeed.Comment(issue, 2, 5005, "second", T0.AddHours(-1)),
                 ReadSeed.Comment(issue, 1, 5005, "first", T0.AddHours(-2)));
-            db.PlanItems.Add(new PlanItem { IssueId = issue.Id, Column = "Next", Priority = Priority.High, Rank = "a0", Note = "soon" });
+            db.PlanItems.Add(new PlanItem { IssueId = issue.Id, ColumnId = 2, Priority = Priority.High, Rank = "V", Note = "soon" });
         });
 
         var response = await GetAsync(issue.Id);
@@ -48,7 +48,7 @@ public sealed class IssueReadTests(ApiFactory factory) : IClassFixture<ApiFactor
         Assert.Equal(Repo.Id, detail.RepositoryId);
         Assert.Equal(IssueState.Open, detail.State);
         Assert.Equal("bug", Assert.Single(detail.Labels).Name);
-        Assert.Equal(("Next", Priority.High, "soon"), (detail.Plan!.Column, detail.Plan.Priority, detail.Plan.Note));
+        Assert.Equal((2L, Priority.High, "soon"), (detail.Plan!.ColumnId, detail.Plan.Priority, detail.Plan.Note));
     }
 
     [Fact]

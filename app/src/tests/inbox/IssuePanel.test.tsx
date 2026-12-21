@@ -4,8 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { IssuePanel } from '@/components/inbox/IssuePanel';
 import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
 import { getRepoLabels } from '@/services/repos';
+import { getColumns } from '@/services/board';
 import type { IssueComment, IssueDetail, Plan } from '@/services/types';
-import { coded, issue } from './fixtures';
+import { coded, columns, issue } from './fixtures';
 
 vi.mock('@/services/issues', () => ({
     getIssue: vi.fn(),
@@ -15,6 +16,7 @@ vi.mock('@/services/issues', () => ({
     setIssueLabels: vi.fn(),
 }));
 vi.mock('@/services/repos', () => ({ getRepos: vi.fn(), getRepoLabels: vi.fn() }));
+vi.mock('@/services/board', () => ({ getColumns: vi.fn() }));
 
 function Harness() {
     const [signInNeeded, setSignInNeeded] = useState(false);
@@ -29,12 +31,13 @@ function Harness() {
     );
 }
 
-const plan: Plan = { column: 'Inbox', previousColumn: null, priority: 'Normal', note: null, rank: 'a' };
+const plan: Plan = { columnId: 1, previousColumnId: null, priority: 'Normal', note: null, rank: 'a' };
 
 describe('IssuePanel', () => {
     beforeEach(() => {
         sessionStorage.clear();
         vi.mocked(getIssue).mockReset().mockResolvedValue(issue());
+        vi.mocked(getColumns).mockReset().mockResolvedValue(columns);
         vi.mocked(savePlan).mockReset();
         vi.mocked(postComment).mockReset();
         vi.mocked(setIssueState).mockReset();
@@ -52,13 +55,42 @@ describe('IssuePanel', () => {
             'href',
             'https://github.com/sondresjolyst/garge-app/issues/212',
         );
-        expect(within(panel).getByRole('combobox', { name: 'Column' })).toHaveValue('Inbox');
+        expect(within(panel).getByRole('combobox', { name: 'Column' })).toHaveDisplayValue('Inbox');
         expect(within(panel).getByRole('combobox', { name: 'Priority' })).toHaveValue('Normal');
         // The body is Markdown.
         expect(within(panel).getByText('3.2.0').tagName).toBe('STRONG');
         const saved = within(panel).getByRole('combobox', { name: 'Saved reply' });
         expect(saved).toBeDisabled();
         expect(saved).toHaveAccessibleDescription('Coming soon');
+    });
+
+    it('panel lists the board columns from the api', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getColumns).mockResolvedValue([
+            { id: 2, name: 'Next', role: 'None', position: 0, cardCount: 0 },
+            { id: 1, name: 'Triage', role: 'Inbox', position: 1, cardCount: 3 },
+            { id: 4, name: 'Shipped', role: 'Done', position: 2, cardCount: 1 },
+        ]);
+        vi.mocked(savePlan).mockResolvedValue({ ...plan, columnId: 4 });
+        render(<Harness />);
+        const select = await screen.findByRole('combobox', { name: 'Column' });
+        await waitFor(() => expect(select).toBeEnabled());
+
+        expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['Next', 'Triage', 'Shipped']);
+        // With no plan yet the issue sits in the column with the Inbox role, whatever it is called.
+        expect(select).toHaveDisplayValue('Triage');
+        await user.selectOptions(select, 'Shipped');
+        expect(savePlan).toHaveBeenCalledWith(11, { columnId: 4, priority: 'Normal', note: null });
+    });
+
+    it('plan stays disabled with a reason when the columns cannot load', async () => {
+        vi.mocked(getColumns).mockRejectedValue(new Error('Could not load the columns.'));
+        render(<Harness />);
+        const select = await screen.findByRole('combobox', { name: 'Column' });
+
+        await waitFor(() => expect(select).toHaveAccessibleDescription('Could not load the columns.'));
+        expect(select).toBeDisabled();
+        expect(screen.getByRole('combobox', { name: 'Priority' })).toBeDisabled();
     });
 
     it('panel shows the sign-in prompt when github needs a new sign-in', async () => {
@@ -95,7 +127,7 @@ describe('IssuePanel', () => {
         await user.type(note, 'Check the MQTT reconnect');
         expect(savePlan).not.toHaveBeenCalled();
         await user.tab();
-        expect(savePlan).toHaveBeenCalledWith(11, { column: 'Inbox', priority: 'Normal', note: 'Check the MQTT reconnect' });
+        expect(savePlan).toHaveBeenCalledWith(11, { columnId: 1, priority: 'Normal', note: 'Check the MQTT reconnect' });
     });
 
     it('a note saved on blur and a column changed right after both stick', async () => {
@@ -112,16 +144,16 @@ describe('IssuePanel', () => {
         // Choosing the column blurs the note, so its save starts first.
         await user.selectOptions(screen.getByRole('combobox', { name: 'Column' }), 'Next');
         expect(savePlan).toHaveBeenCalledTimes(1);
-        expect(savePlan).toHaveBeenLastCalledWith(11, { column: 'Inbox', priority: 'Normal', note: 'Ask for logs' });
+        expect(savePlan).toHaveBeenLastCalledWith(11, { columnId: 1, priority: 'Normal', note: 'Ask for logs' });
 
         answers[0]({ ...plan, note: 'Ask for logs' });
         await waitFor(() => expect(savePlan).toHaveBeenCalledTimes(2));
-        expect(savePlan).toHaveBeenLastCalledWith(11, { column: 'Next', priority: 'Normal', note: 'Ask for logs' });
+        expect(savePlan).toHaveBeenLastCalledWith(11, { columnId: 2, priority: 'Normal', note: 'Ask for logs' });
         // The older answer never puts the old column back.
-        expect(screen.getByRole('combobox', { name: 'Column' })).toHaveValue('Next');
+        expect(screen.getByRole('combobox', { name: 'Column' })).toHaveDisplayValue('Next');
 
-        answers[1]({ ...plan, column: 'Next', note: 'Ask for logs' });
-        await waitFor(() => expect(screen.getByRole('combobox', { name: 'Column' })).toHaveValue('Next'));
+        answers[1]({ ...plan, columnId: 2, note: 'Ask for logs' });
+        await waitFor(() => expect(screen.getByRole('combobox', { name: 'Column' })).toHaveDisplayValue('Next'));
         expect(savePlan).toHaveBeenCalledTimes(2);
     });
 
@@ -159,7 +191,7 @@ describe('IssuePanel', () => {
         await waitFor(() => expect(savePlan).toHaveBeenCalledTimes(2));
         expect(await screen.findByRole('alert')).toBeInTheDocument();
         expect(screen.getByRole('combobox', { name: 'Priority' })).toHaveValue('High');
-        expect(screen.getByRole('combobox', { name: 'Column' })).toHaveValue('Inbox');
+        expect(screen.getByRole('combobox', { name: 'Column' })).toHaveDisplayValue('Inbox');
     });
 
     it('a plan conflict reloads the issue and saves once more', async () => {
@@ -170,7 +202,7 @@ describe('IssuePanel', () => {
 
         await waitFor(() => expect(savePlan).toHaveBeenCalledTimes(2));
         expect(getIssue).toHaveBeenCalledTimes(2);
-        expect(savePlan).toHaveBeenLastCalledWith(11, { column: 'Inbox', priority: 'High', note: null });
+        expect(savePlan).toHaveBeenLastCalledWith(11, { columnId: 1, priority: 'High', note: null });
         await waitFor(() => expect(screen.getByRole('combobox', { name: 'Priority' })).toHaveValue('High'));
         expect(screen.queryByRole('alert')).toBeNull();
     });
@@ -214,10 +246,10 @@ describe('IssuePanel', () => {
         expect(screen.getByRole('button', { name: 'Closing...' })).toBeDisabled();
         expect(screen.getByText('Open', { selector: 'span' })).toBeInTheDocument();
 
-        answer(issue({ state: 'Closed', plan: { ...plan, column: 'Done', previousColumn: 'Inbox' } }));
+        answer(issue({ state: 'Closed', plan: { ...plan, columnId: 4, previousColumnId: 1 } }));
         expect(await screen.findByRole('button', { name: 'Reopen issue' })).toBeEnabled();
         expect(screen.getByText('Closed', { selector: 'span' })).toBeInTheDocument();
-        expect(screen.getByRole('combobox', { name: 'Column' })).toHaveValue('Done');
+        expect(screen.getByRole('combobox', { name: 'Column' })).toHaveDisplayValue('Done');
     });
 
     it('edits labels', async () => {

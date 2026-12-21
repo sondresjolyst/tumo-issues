@@ -1,10 +1,11 @@
+using System.Text.Json;
 using FluentValidation;
 
 namespace TumoIssues.Api.Infrastructure;
 
 /// <summary>
 /// Runs the registered FluentValidation validator for the request argument, returning a 400
-/// ValidationProblem (ProblemDetails) when invalid.
+/// ValidationProblem (ProblemDetails) when invalid. The error keys are camelCase like the request's JSON.
 /// </summary>
 public class ValidationFilter<T> : IEndpointFilter
 {
@@ -22,7 +23,9 @@ public class ValidationFilter<T> : IEndpointFilter
         {
             var result = await _validator.ValidateAsync(argument);
             if (!result.IsValid)
-                return Results.ValidationProblem(result.ToDictionary());
+                return Results.ValidationProblem(result.Errors
+                    .GroupBy(e => JsonNamingPolicy.CamelCase.ConvertName(e.PropertyName))
+                    .ToDictionary(g => g.Key, g => g.Select(e => e.ErrorMessage).ToArray()));
         }
 
         return await next(context);

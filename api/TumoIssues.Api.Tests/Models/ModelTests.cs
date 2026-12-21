@@ -93,7 +93,7 @@ public sealed class ModelTests(PostgresFixture postgres) : IAsyncLifetime
             db.Comments.Add(new Comment { Id = 100, IssueId = 10, AuthorId = 5, AuthorLogin = "someone", Body = "x", CreatedAt = Now, UpdatedAt = Now });
             db.InboxEntries.Add(NewInbox(null));
             db.InboxEntries.Add(NewInbox(100));
-            db.PlanItems.Add(new PlanItem { IssueId = 10, Column = "Todo", Rank = "a" });
+            db.PlanItems.Add(new PlanItem { IssueId = 10, ColumnId = 1, Rank = "a" });
             await db.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
 
