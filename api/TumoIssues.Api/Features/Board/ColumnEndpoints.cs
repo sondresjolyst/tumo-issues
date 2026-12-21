@@ -193,7 +193,7 @@ public sealed class ColumnEndpoints : IEndpoint
         catch (DbUpdateConcurrencyException)
         {
             // A card changed while its column was being emptied, so the owner deletes again.
-            return Conflict("columnConflict");
+            return Conflict("boardConflict");
         }
         await transaction.CommitAsync(ct);
         return Results.NoContent();
