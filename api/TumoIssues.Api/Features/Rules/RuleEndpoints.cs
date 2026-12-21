@@ -1,0 +1,215 @@
+using FluentValidation;
+using Microsoft.EntityFrameworkCore;
+using TumoIssues.Api.Features.Board;
+using TumoIssues.Api.Features.Issues;
+using TumoIssues.Api.Infrastructure;
+using TumoIssues.Api.Models;
+
+namespace TumoIssues.Api.Features.Rules;
+
+public sealed class RuleRequestValidator : AbstractValidator<RuleRequest>
+{
+    public const int MaxName = 80;
+    public const int MaxActions = 5;
+    public const int MaxRepositories = 50;
+    public const int MaxLabels = 20;
+    public const int MaxText = 200;
+
+    public RuleRequestValidator(AppDbContext db)
+    {
+        RuleFor(r => r.Name).Must(n => n?.Trim().Length is >= 1 and <= MaxName)
+            .WithMessage($"The name must be 1 to {MaxName} characters.");
+        RuleFor(r => r.Trigger).IsInEnum();
+        RuleFor(r => r.TriggerLabel).Null().When(r => r.Trigger != RuleTrigger.LabelAdded)
+            .WithMessage("Only a label added rule waits for a label.");
+        RuleFor(r => r.TriggerLabel).NotEmpty().MaximumLength(LabelsRequestValidator.MaxLabelLength)
+            .When(r => r.Trigger == RuleTrigger.LabelAdded && r.TriggerLabel is not null);
+
+        RuleFor(r => r.Conditions).NotNull();
+        When(r => r.Conditions is not null, () =>
+        {
+            RuleFor(r => r.Conditions.RepositoryIds).NotNull().Must(ids => ids is null || ids.Length <= MaxRepositories)
+                .WithMessage($"At most {MaxRepositories} repositories.");
+            RuleFor(r => r.Conditions.Author).IsInEnum();
+            RuleFor(r => r.Conditions.Labels).NotNull().Must(l => l is null || l.Length <= MaxLabels)
+                .WithMessage($"At most {MaxLabels} labels.");
+            RuleForEach(r => r.Conditions.Labels).NotEmpty().MaximumLength(LabelsRequestValidator.MaxLabelLength);
+            RuleFor(r => r.Conditions.Text).MaximumLength(MaxText);
+        });
+
+        RuleFor(r => r.Actions).NotNull().Must(a => a is null || a.Length is >= 1 and <= MaxActions)
+            .WithMessage($"A rule takes 1 to {MaxActions} actions.");
+        RuleForEach(r => r.Actions).NotNull().ChildRules(action =>
+        {
+            action.RuleFor(a => a.Kind).IsInEnum();
+            action.RuleFor(a => a.Label).NotEmpty().MaximumLength(LabelsRequestValidator.MaxLabelLength)
+                .When(a => a.Kind is RuleActionKind.AddLabel or RuleActionKind.RemoveLabel);
+            action.RuleFor(a => a.ColumnId)
+                .MustAsync((id, ct) => id is { } columnId ? db.BoardColumns.AnyAsync(c => c.Id == columnId, ct) : Task.FromResult(false))
+                .When(a => a.Kind == RuleActionKind.MoveToColumn)
+                .WithMessage("The column does not exist.");
+            action.RuleFor(a => a.SavedReplyId)
+                .MustAsync((id, ct) => id is { } replyId ? db.SavedReplies.AnyAsync(r => r.Id == replyId, ct) : Task.FromResult(false))
+                .When(a => a.Kind == RuleActionKind.PostSavedReply)
+                .WithMessage("The saved reply does not exist.");
+        });
+    }
+}
+
+/// <summary>
+/// The owner's rules. Built-in rules can be switched off but not changed or deleted. Saves check the columns and
+/// saved replies they name under the column lock, so a column cannot be deleted between the check and the save.
+/// </summary>
+public sealed class RuleEndpoints : IEndpoint
+{
+    /// <summary>The unique index on lower("Name"), made in the migration's SQL.</summary>
+    private const string NameIndex = "IX_Rules_Name_Lower";
+
+    private static readonly TimeSpan RunsCountedFor = TimeSpan.FromDays(7);
+
+    public void Map(IEndpointRouteBuilder app)
+    {
+        app.MapGet("/api/rules", ListAsync);
+        app.MapGet("/api/rules/{id:long}", GetAsync);
+        app.MapPost("/api/rules", CreateAsync);
+        app.MapPut("/api/rules/{id:long}", UpdateAsync);
+        app.MapPut("/api/rules/{id:long}/enabled", SetEnabledAsync);
+        app.MapDelete("/api/rules/{id:long}", DeleteAsync);
+    }
+
+    private static IResult Conflict(string code) => Results.Json(new { code }, statusCode: StatusCodes.Status409Conflict);
+
+    private static RuleDto ToDto(Rule r, int runs) => new(
+        r.Id,
+        r.Name,
+        r.Enabled,
+        r.IsBuiltIn,
+        r.Trigger,
+        r.TriggerLabel,
+        new RuleConditionsDto(r.Conditions.RepositoryIds, r.Conditions.Author, r.Conditions.Labels, r.Conditions.Text),
+        r.Actions.Select(a => new RuleActionDto(a.Kind, a.Label, a.ColumnId, a.SavedReplyId)).ToArray(),
+        runs);
+
+    private static void Apply(Rule rule, RuleRequest request, DateTimeOffset now)
+    {
+        rule.Name = request.Name.Trim();
+        rule.Enabled = request.Enabled;
+        rule.Trigger = request.Trigger;
+        rule.TriggerLabel = request.TriggerLabel;
+        rule.Conditions = new RuleConditions
+        {
+            RepositoryIds = request.Conditions.RepositoryIds,
+            Author = request.Conditions.Author,
+            Labels = request.Conditions.Labels,
+            Text = request.Conditions.Text,
+        };
+        rule.Actions = request.Actions
+            .Select(a => new RuleAction { Kind = a.Kind, Label = a.Label, ColumnId = a.ColumnId, SavedReplyId = a.SavedReplyId })
+            .ToList();
+        rule.UpdatedAt = now;
+    }
+
+    private static Task<Dictionary<long, int>> RunCountsAsync(AppDbContext db, DateTimeOffset now, long? ruleId, CancellationToken ct)
+    {
+        var since = now - RunsCountedFor;
+        return db.RuleRuns
+            .Where(r => r.FiredAt >= since && (ruleId == null || r.RuleId == ruleId))
+            .GroupBy(r => r.RuleId)
+            .Select(g => new { RuleId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.RuleId, x => x.Count, ct);
+    }
+
+    private static async Task<RuleDto> DtoAsync(AppDbContext db, Rule rule, DateTimeOffset now, CancellationToken ct) =>
+        ToDto(rule, (await RunCountsAsync(db, now, rule.Id, ct)).GetValueOrDefault(rule.Id));
+
+    private static async Task<IResult> ListAsync(AppDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var rules = await db.Rules.AsNoTracking().ToListAsync(ct);
+        var runs = await RunCountsAsync(db, now, null, ct);
+        return Results.Ok(rules
+            .OrderByDescending(r => r.IsBuiltIn)
+            .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.Id)
+            .Select(r => ToDto(r, runs.GetValueOrDefault(r.Id))));
+    }
+
+    private static async Task<IResult> GetAsync(long id, AppDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        var rule = await db.Rules.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct);
+        return rule is null ? Results.NotFound() : Results.Ok(await DtoAsync(db, rule, clock.GetUtcNow(), ct));
+    }
+
+    private static async Task<IResult> CreateAsync(
+        RuleRequest request, IValidator<RuleRequest> validator, AppDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await ColumnEndpoints.LockAsync(db, ct);
+        var validation = await validator.ValidateAsync(request, ct);
+        if (!validation.IsValid)
+            return validation.ToValidationProblem();
+
+        var now = clock.GetUtcNow();
+        var rule = new Rule { CreatedAt = now };
+        Apply(rule, request, now);
+        db.Rules.Add(rule);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (UniqueViolationRetry.ConstraintOf(ex) == NameIndex)
+        {
+            return Conflict("ruleNameTaken");
+        }
+        await transaction.CommitAsync(ct);
+        return Results.Json(ToDto(rule, 0), statusCode: StatusCodes.Status201Created);
+    }
+
+    private static async Task<IResult> UpdateAsync(
+        long id, RuleRequest request, IValidator<RuleRequest> validator, AppDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await ColumnEndpoints.LockAsync(db, ct);
+        var rule = await db.Rules.SingleOrDefaultAsync(r => r.Id == id, ct);
+        if (rule is null)
+            return Results.NotFound();
+        if (rule.IsBuiltIn)
+            return Conflict("ruleBuiltIn");
+        var validation = await validator.ValidateAsync(request, ct);
+        if (!validation.IsValid)
+            return validation.ToValidationProblem();
+
+        var now = clock.GetUtcNow();
+        Apply(rule, request, now);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (UniqueViolationRetry.ConstraintOf(ex) == NameIndex)
+        {
+            return Conflict("ruleNameTaken");
+        }
+        await transaction.CommitAsync(ct);
+        return Results.Ok(await DtoAsync(db, rule, now, ct));
+    }
+
+    private static async Task<IResult> SetEnabledAsync(
+        long id, RuleEnabledRequest request, AppDbContext db, TimeProvider clock, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var changed = await db.Rules.Where(r => r.Id == id).ExecuteUpdateAsync(
+            s => s.SetProperty(r => r.Enabled, request.Enabled).SetProperty(r => r.UpdatedAt, now), ct);
+        return changed == 0 ? Results.NotFound() : Results.NoContent();
+    }
+
+    private static async Task<IResult> DeleteAsync(long id, AppDbContext db, CancellationToken ct)
+    {
+        var rule = await db.Rules.AsNoTracking().Where(r => r.Id == id).Select(r => new { r.IsBuiltIn }).SingleOrDefaultAsync(ct);
+        if (rule is null)
+            return Results.NotFound();
+        if (rule.IsBuiltIn)
+            return Conflict("ruleBuiltIn");
+        await db.Rules.Where(r => r.Id == id).ExecuteDeleteAsync(ct);
+        return Results.NoContent();
+    }
+}

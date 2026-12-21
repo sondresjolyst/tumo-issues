@@ -21,6 +21,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<BoardColumn> BoardColumns => Set<BoardColumn>();
     public DbSet<HiddenBot> HiddenBots => Set<HiddenBot>();
     public DbSet<SavedReply> SavedReplies => Set<SavedReply>();
+    public DbSet<Rule> Rules => Set<Rule>();
+    public DbSet<RuleRun> RuleRuns => Set<RuleRun>();
     public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
     public DbSet<SyncState> SyncStates => Set<SyncState>();
 
@@ -102,6 +104,37 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
 
         // A unique index on lower("Title") is added in the migration's SQL.
         builder.Entity<SavedReply>();
+
+        builder.Entity<Rule>(e =>
+        {
+            // The built-in rule takes ID 1, so new ones start after it.
+            e.Property(r => r.Id).HasIdentityOptions(startValue: 2);
+            e.Property(r => r.Trigger).HasConversion<string>();
+            // The unique index on lower("Name") and the built-in rule are added in the migration's SQL, because
+            // seeding does not take complex properties.
+            e.ComplexProperty(r => r.Conditions, b =>
+            {
+                b.ToJson();
+                b.Property(c => c.Author).HasConversion<string>();
+            });
+            e.ComplexCollection(r => r.Actions, b =>
+            {
+                b.ToJson();
+                b.Property(a => a.Kind).HasConversion<string>();
+            });
+        });
+
+        builder.Entity<RuleRun>(e =>
+        {
+            e.HasOne<Rule>().WithMany().HasForeignKey(r => r.RuleId).OnDelete(DeleteBehavior.Cascade);
+            e.ComplexCollection(r => r.Steps, b =>
+            {
+                b.ToJson();
+                b.Property(s => s.Kind).HasConversion<string>();
+            });
+            e.HasIndex(r => new { r.RuleId, r.EventKey }).IsUnique();
+            e.HasIndex(r => new { r.RuleId, r.FiredAt });
+        });
 
         builder.Entity<WebhookDelivery>(e =>
         {

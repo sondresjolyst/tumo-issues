@@ -62,7 +62,11 @@ public sealed class ColumnEndpoints : IEndpoint
         return columns.Select(c => new BoardColumnDto(c.Id, c.Name, c.Role, c.Position, counts.GetValueOrDefault(c.Id))).ToArray();
     }
 
-    private static Task<int> LockAsync(AppDbContext db, CancellationToken ct) =>
+    /// <summary>
+    /// Takes the column lock for the rest of the transaction. Rule saves take it too, so a column a rule names
+    /// cannot be deleted between the rule's check and its save.
+    /// </summary>
+    internal static Task<int> LockAsync(AppDbContext db, CancellationToken ct) =>
         db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({LockKey})", ct);
 
     private static Task<bool> NameTakenAsync(AppDbContext db, string name, long? exceptId, CancellationToken ct)
@@ -73,6 +77,11 @@ public sealed class ColumnEndpoints : IEndpoint
         return db.BoardColumns.AnyAsync(c => c.Name.ToLower() == lowered && c.Id != exceptId, ct);
 #pragma warning restore CA1862
     }
+
+    /// <summary>The name of a rule that moves cards to the column, or null when none does.</summary>
+    private static Task<string?> RuleUsingAsync(AppDbContext db, long columnId, CancellationToken ct) =>
+        db.Rules.Where(r => r.Actions.Any(a => a.Kind == RuleActionKind.MoveToColumn && a.ColumnId == columnId))
+            .OrderBy(r => r.Id).Select(r => r.Name).FirstOrDefaultAsync(ct);
 
     private static IResult Conflict(string code) => Results.Json(new { code }, statusCode: StatusCodes.Status409Conflict);
 
@@ -159,6 +168,8 @@ public sealed class ColumnEndpoints : IEndpoint
             return Results.NotFound();
         if (column.Role != BoardColumnRole.None)
             return Conflict("columnLocked");
+        if (await RuleUsingAsync(db, id, ct) is { } rule)
+            return Results.Json(new { code = "columnInRule", rule }, statusCode: StatusCodes.Status409Conflict);
         if (moveTo is not { } targetId || targetId == id || columns.All(c => c.Id != targetId))
         {
             return Results.ValidationProblem(new Dictionary<string, string[]>

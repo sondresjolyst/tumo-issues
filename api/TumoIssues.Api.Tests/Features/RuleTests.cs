@@ -1,0 +1,179 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using TumoIssues.Api.Features.Rules;
+using TumoIssues.Api.Models;
+using TumoIssues.Api.Tests.Infrastructure;
+using Xunit;
+
+namespace TumoIssues.Api.Tests.Features;
+
+public sealed class RuleTests(ApiFactory factory) : IClassFixture<ApiFactory>, IAsyncLifetime
+{
+    private readonly ReadSeed _seed = new(factory);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        await _seed.ResetAsync();
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync(
+            "DELETE FROM \"Rules\" WHERE NOT \"IsBuiltIn\"; UPDATE \"Rules\" SET \"Enabled\" = true; TRUNCATE \"SavedReplies\"", Ct));
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    private static RuleConditionsDto NoConditions => new([], null, [], null);
+
+    private static RuleRequest Request(string name, params RuleActionDto[] actions) =>
+        new(name, true, RuleTrigger.IssueOpened, null, NoConditions, actions);
+
+    private static RuleActionDto AddLabel(string label) => new(RuleActionKind.AddLabel, label, null, null);
+
+    private static Task<HttpResponseMessage> PostAsync(HttpClient client, RuleRequest request) =>
+        client.PostAsJsonAsync("/api/rules", request, ReadSeed.Json, Ct);
+
+    private static async Task<string?> CodeOfAsync(HttpResponseMessage response) =>
+        (await response.Content.ReadFromJsonAsync<JsonElement>(ReadSeed.Json, Ct)).GetProperty("code").GetString();
+
+    private static async Task<RuleDto[]> ListAsync(HttpClient client) =>
+        (await client.GetFromJsonAsync<RuleDto[]>("/api/rules", ReadSeed.Json, Ct))!;
+
+    private static string JsonOf(object value) => JsonSerializer.Serialize(value, ReadSeed.Json);
+
+    [Fact]
+    public async Task Rules_round_trip_with_conditions_and_actions()
+    {
+        var reply = await _seed.WithDbAsync(async db =>
+        {
+            var saved = new SavedReply { Title = "Thanks", Body = "Thanks for the report.", UpdatedAt = ReadSeed.T0 };
+            db.SavedReplies.Add(saved);
+            await db.SaveChangesAsync(Ct);
+            return saved;
+        });
+        using var client = await factory.SignedInClientAsync();
+        var request = new RuleRequest(
+            "  Customer bugs  ",
+            true,
+            RuleTrigger.LabelAdded,
+            "customer",
+            new RuleConditionsDto([830001, 830002], AuthorKind.Person, ["bug"], "crash"),
+            [
+                AddLabel("triage"),
+                new RuleActionDto(RuleActionKind.MoveToColumn, null, 2, null),
+                new RuleActionDto(RuleActionKind.PostSavedReply, null, null, reply.Id),
+                new RuleActionDto(RuleActionKind.MarkTriaged, null, null, null),
+            ]);
+
+        var response = await PostAsync(client, request);
+        await PostAsync(client, Request("apple", AddLabel("x")));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var created = (await response.Content.ReadFromJsonAsync<RuleDto>(ReadSeed.Json, Ct))!;
+        var read = (await client.GetFromJsonAsync<RuleDto>($"/api/rules/{created.Id}", ReadSeed.Json, Ct))!;
+        Assert.Equal("Customer bugs", read.Name);
+        Assert.Equal((true, false, RuleTrigger.LabelAdded, "customer", 0), (read.Enabled, read.IsBuiltIn, read.Trigger, read.TriggerLabel, read.RunsLast7Days));
+        Assert.Equal(JsonOf(request.Conditions), JsonOf(read.Conditions));
+        Assert.Equal(JsonOf(request.Actions), JsonOf(read.Actions));
+        Assert.Equal(JsonOf(created), JsonOf(read));
+
+        var rules = await ListAsync(client);
+        Assert.Equal(["Close when all linked PRs merge", "apple", "Customer bugs"], rules.Select(r => r.Name));
+        var builtIn = rules[0];
+        Assert.Equal((true, true, RuleTrigger.PullRequestMerged), (builtIn.IsBuiltIn, builtIn.Enabled, builtIn.Trigger));
+        Assert.Equal(JsonOf(NoConditions), JsonOf(builtIn.Conditions));
+        Assert.Empty(builtIn.Actions);
+
+        var update = request with { Name = "Customer bugs", Trigger = RuleTrigger.IssueOpened, TriggerLabel = null, Actions = [AddLabel("other")] };
+        var updated = await client.PutAsJsonAsync($"/api/rules/{created.Id}", update, ReadSeed.Json, Ct);
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        Assert.Equal(JsonOf(update.Actions), JsonOf((await updated.Content.ReadFromJsonAsync<RuleDto>(ReadSeed.Json, Ct))!.Actions));
+
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"/api/rules/{created.Id}", Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/rules/{created.Id}", Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync($"/api/rules/{created.Id}", update, ReadSeed.Json, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.DeleteAsync($"/api/rules/{created.Id}", Ct)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Runs_of_the_last_seven_days_are_counted()
+    {
+        using var client = await factory.SignedInClientAsync();
+        await _seed.SaveAsync(db => db.RuleRuns.AddRange(
+            new RuleRun { RuleId = Rule.CloseRuleId, EventKey = "a", IssueId = 1, RepoName = "repo", Number = 1, FiredAt = DateTimeOffset.UtcNow.AddDays(-1) },
+            new RuleRun { RuleId = Rule.CloseRuleId, EventKey = "b", IssueId = 1, RepoName = "repo", Number = 1, FiredAt = DateTimeOffset.UtcNow.AddDays(-8) }));
+
+        var builtIn = (await ListAsync(client)).Single(r => r.IsBuiltIn);
+
+        Assert.Equal(1, builtIn.RunsLast7Days);
+        await _seed.WithDbAsync(db => db.RuleRuns.ExecuteDeleteAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Rule_name_taken_ignoring_case_is_refused()
+    {
+        using var client = await factory.SignedInClientAsync();
+        await PostAsync(client, Request("Bugs", AddLabel("bug")));
+        var other = (await (await PostAsync(client, Request("Docs", AddLabel("docs")))).Content.ReadFromJsonAsync<RuleDto>(ReadSeed.Json, Ct))!;
+
+        var created = await PostAsync(client, Request("bUGS", AddLabel("bug")));
+        var renamed = await client.PutAsJsonAsync($"/api/rules/{other.Id}", Request(" BUGS ", AddLabel("docs")), ReadSeed.Json, Ct);
+        var builtInName = await PostAsync(client, Request("close when all linked prs merge", AddLabel("x")));
+        var kept = await client.PutAsJsonAsync($"/api/rules/{other.Id}", Request("docs", AddLabel("docs")), ReadSeed.Json, Ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, created.StatusCode);
+        Assert.Equal("ruleNameTaken", await CodeOfAsync(created));
+        Assert.Equal(HttpStatusCode.Conflict, renamed.StatusCode);
+        Assert.Equal("ruleNameTaken", await CodeOfAsync(renamed));
+        Assert.Equal(HttpStatusCode.Conflict, builtInName.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, kept.StatusCode);
+    }
+
+    [Fact]
+    public async Task Built_in_rule_can_be_switched_off_but_not_edited_or_deleted()
+    {
+        using var client = await factory.SignedInClientAsync();
+
+        var off = await client.PutAsJsonAsync($"/api/rules/{Rule.CloseRuleId}/enabled", new { enabled = false }, Ct);
+        var edited = await client.PutAsJsonAsync($"/api/rules/{Rule.CloseRuleId}", Request("Renamed", AddLabel("x")), ReadSeed.Json, Ct);
+        var deleted = await client.DeleteAsync($"/api/rules/{Rule.CloseRuleId}", Ct);
+
+        Assert.Equal(HttpStatusCode.NoContent, off.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, edited.StatusCode);
+        Assert.Equal("ruleBuiltIn", await CodeOfAsync(edited));
+        Assert.Equal(HttpStatusCode.Conflict, deleted.StatusCode);
+        Assert.Equal("ruleBuiltIn", await CodeOfAsync(deleted));
+        var builtIn = (await ListAsync(client)).Single();
+        Assert.Equal(("Close when all linked PRs merge", false), (builtIn.Name, builtIn.Enabled));
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync("/api/rules/999/enabled", new { enabled = true }, Ct)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Rule_with_an_unknown_column_or_saved_reply_is_refused()
+    {
+        using var client = await factory.SignedInClientAsync();
+
+        var column = await PostAsync(client, Request("Move", AddLabel("x"), new RuleActionDto(RuleActionKind.MoveToColumn, null, 99, null)));
+        var reply = await PostAsync(client, Request("Reply", new RuleActionDto(RuleActionKind.PostSavedReply, null, null, 99)));
+
+        Assert.Equal(HttpStatusCode.BadRequest, column.StatusCode);
+        Assert.Contains("\"actions[1].columnId\"", await column.Content.ReadAsStringAsync(Ct));
+        Assert.Equal(HttpStatusCode.BadRequest, reply.StatusCode);
+        Assert.Contains("\"actions[0].savedReplyId\"", await reply.Content.ReadAsStringAsync(Ct));
+        Assert.DoesNotContain(await ListAsync(client), r => !r.IsBuiltIn);
+    }
+
+    [Fact]
+    public async Task Trigger_label_is_refused_for_other_triggers()
+    {
+        using var client = await factory.SignedInClientAsync();
+
+        var refused = await PostAsync(client, Request("Opened", AddLabel("x")) with { TriggerLabel = "bug" });
+        var anyLabel = await PostAsync(client, Request("Any label", AddLabel("x")) with { Trigger = RuleTrigger.LabelAdded });
+
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Contains("\"triggerLabel\"", await refused.Content.ReadAsStringAsync(Ct));
+        Assert.Equal(HttpStatusCode.Created, anyLabel.StatusCode);
+    }
+}

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FluentValidation;
+using FluentValidation.Results;
 
 namespace TumoIssues.Api.Infrastructure;
 
@@ -23,9 +24,7 @@ public class ValidationFilter<T> : IEndpointFilter
         {
             var result = await _validator.ValidateAsync(argument);
             if (!result.IsValid)
-                return Results.ValidationProblem(result.Errors
-                    .GroupBy(e => JsonNamingPolicy.CamelCase.ConvertName(e.PropertyName))
-                    .ToDictionary(g => g.Key, g => g.Select(e => e.ErrorMessage).ToArray()));
+                return result.ToValidationProblem();
         }
 
         return await next(context);
@@ -36,4 +35,16 @@ public static class ValidationExtensions
 {
     public static RouteHandlerBuilder WithValidation<T>(this RouteHandlerBuilder builder) =>
         builder.AddEndpointFilter<ValidationFilter<T>>();
+
+    /// <summary>
+    /// A 400 ValidationProblem for a failed validation. Each part of a nested key is camelCase, so
+    /// <c>Actions[0].ColumnId</c> becomes <c>actions[0].columnId</c> like the request's JSON.
+    /// </summary>
+    public static IResult ToValidationProblem(this ValidationResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        return Results.ValidationProblem(result.Errors
+            .GroupBy(e => string.Join('.', e.PropertyName.Split('.').Select(JsonNamingPolicy.CamelCase.ConvertName)))
+            .ToDictionary(g => g.Key, g => g.Select(e => e.ErrorMessage).ToArray()));
+    }
 }

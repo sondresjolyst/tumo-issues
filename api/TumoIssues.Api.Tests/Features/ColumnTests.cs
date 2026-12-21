@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using TumoIssues.Api.Features.Board;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.Models;
 using TumoIssues.Api.Tests.Infrastructure;
 using Xunit;
@@ -23,7 +24,7 @@ public sealed class ColumnTests(ApiFactory factory) : IClassFixture<ApiFactory>,
         await _seed.WithDbAsync(async db =>
         {
             await db.Database.ExecuteSqlRawAsync(
-                "DELETE FROM \"BoardColumns\"; INSERT INTO \"BoardColumns\" (\"Id\", \"Name\", \"Position\", \"Role\") VALUES (1, 'Inbox', 0, 'Inbox'), (2, 'Next', 1, 'None'), (3, 'Doing', 2, 'None'), (4, 'Done', 3, 'Done')",
+                "DELETE FROM \"Rules\" WHERE NOT \"IsBuiltIn\"; DELETE FROM \"BoardColumns\"; INSERT INTO \"BoardColumns\" (\"Id\", \"Name\", \"Position\", \"Role\") VALUES (1, 'Inbox', 0, 'Inbox'), (2, 'Next', 1, 'None'), (3, 'Doing', 2, 'None'), (4, 'Done', 3, 'Done')",
                 Ct);
             return 0;
         });
@@ -261,6 +262,24 @@ public sealed class ColumnTests(ApiFactory factory) : IClassFixture<ApiFactory>,
         Assert.Equal(HttpStatusCode.Conflict, done.StatusCode);
         Assert.Equal("columnLocked", await CodeOfAsync(done));
         Assert.Equal(4, (await ColumnsAsync(client)).Length);
+    }
+
+    [Fact]
+    public async Task Column_used_by_a_rule_cannot_be_deleted()
+    {
+        using var client = await factory.SignedInClientAsync();
+        var rule = new RuleRequest("Start work", true, RuleTrigger.LabelAdded, "doing", new RuleConditionsDto([], null, [], null),
+            [new RuleActionDto(RuleActionKind.MoveToColumn, null, 3, null)]);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/rules", rule, ReadSeed.Json, Ct)).StatusCode);
+
+        var refused = await client.DeleteAsync("/api/board/columns/3?moveTo=2", Ct);
+        var other = await client.DeleteAsync("/api/board/columns/2?moveTo=3", Ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        var body = (await refused.Content.ReadFromJsonAsync<Dictionary<string, string>>(ReadSeed.Json, Ct))!;
+        Assert.Equal(("columnInRule", "Start work"), (body["code"], body["rule"]));
+        Assert.Equal(HttpStatusCode.NoContent, other.StatusCode);
+        Assert.Equal(["Inbox", "Doing", "Done"], (await ColumnsAsync(client)).Select(c => c.Name));
     }
 
     private async Task PostWebhookAsync(string file)

@@ -1,5 +1,6 @@
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
+using TumoIssues.Api.Features.Board;
 using TumoIssues.Api.Features.Issues;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
@@ -83,6 +84,22 @@ public sealed class SavedReplyEndpoints : IEndpoint
         return Results.Ok(ToDto(reply));
     }
 
-    private static async Task<IResult> DeleteAsync(long id, AppDbContext db, CancellationToken ct) =>
-        await db.SavedReplies.Where(r => r.Id == id).ExecuteDeleteAsync(ct) == 0 ? Results.NotFound() : Results.NoContent();
+    /// <summary>
+    /// Deletes a saved reply no rule posts. The check runs under the lock rule saves take, so a rule cannot start
+    /// using the reply between the check and the delete.
+    /// </summary>
+    private static async Task<IResult> DeleteAsync(long id, AppDbContext db, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await ColumnEndpoints.LockAsync(db, ct);
+        var rule = await db.Rules
+            .Where(r => r.Actions.Any(a => a.Kind == RuleActionKind.PostSavedReply && a.SavedReplyId == id))
+            .OrderBy(r => r.Id).Select(r => r.Name).FirstOrDefaultAsync(ct);
+        if (rule is not null)
+            return Results.Json(new { code = "savedReplyInRule", rule }, statusCode: StatusCodes.Status409Conflict);
+        if (await db.SavedReplies.Where(r => r.Id == id).ExecuteDeleteAsync(ct) == 0)
+            return Results.NotFound();
+        await transaction.CommitAsync(ct);
+        return Results.NoContent();
+    }
 }
