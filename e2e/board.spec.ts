@@ -1,6 +1,8 @@
+import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
+import { owner } from './fake-github';
 import { expect, shoot, test } from './fixtures';
-import { setIssueState } from './webhook';
+import { openIssue, setIssueState } from './webhook';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -106,4 +108,70 @@ test('a closed issue moves to Done within one poll and back when reopened', asyn
     await page.clock.fastForward(ONE_POLL);
     await expect(card(lane(page, 'Inbox'), 'Plan the next release')).toBeVisible();
     await expect(card(lane(page, 'Done'), 'Plan the next release')).toHaveCount(0);
+});
+
+test('a long lane scrolls inside the window, and the lane row scrolls sideways on screen', async ({ page }) => {
+    const now = new Date().toISOString();
+    for (let n = 1; n <= 45; n++) {
+        await openIssue({
+            id: 9300 + n, repo: 'gamma', number: n, title: `Long lane card ${n}`, body: 'One of many.', state: 'open',
+            author: owner, labels: [], pullRequest: false, createdAt: now, updatedAt: now, closedAt: null,
+        });
+    }
+    await page.goto('/board');
+    const inbox = lane(page, 'Inbox');
+    await expect(card(inbox, 'Long lane card 45')).toBeAttached();
+    const row = inbox.locator('xpath=../..');
+    const list = inbox.locator('[data-issue-id]').first().locator('xpath=..');
+    const box = (l: Locator) => l.evaluate((e) => ({ scrollWidth: e.scrollWidth, clientWidth: e.clientWidth, scrollHeight: e.scrollHeight, clientHeight: e.clientHeight, scrollLeft: e.scrollLeft, scrollTop: e.scrollTop, bottom: e.getBoundingClientRect().bottom }));
+
+    // The page never scrolls on a wide screen. The row and its scrollbar end inside the window, and the long lane scrolls its own cards.
+    const doc = await page.evaluate(() => ({ height: document.documentElement.scrollHeight, viewport: window.innerHeight }));
+    expect(doc.height).toBe(doc.viewport);
+    const wide = await box(row);
+    expect(wide.bottom).toBeLessThanOrEqual(doc.viewport);
+    expect(wide.scrollWidth).toBeGreaterThan(wide.clientWidth);
+    const inner = await box(list);
+    expect(inner.scrollHeight).toBeGreaterThan(inner.clientHeight);
+    await expect(inbox.getByRole('heading', { name: 'Inbox' })).toBeInViewport();
+    await shoot(page, 'board-long-lane');
+
+    // A card held near the bottom of the long lane scrolls the lane, and near the right edge it scrolls the row.
+    const first = card(inbox, 'Long lane card');
+    const from = (await first.first().boundingBox())!;
+    const listBox = (await list.boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2, listBox.y + listBox.height - 5, { steps: 10 });
+    await expect.poll(async () => (await box(list)).scrollTop).toBeGreaterThan(0);
+    const rowBox = (await row.boundingBox())!;
+    await page.mouse.move(rowBox.x + rowBox.width - 5, rowBox.y + 100, { steps: 10 });
+    await expect.poll(async () => (await box(row)).scrollLeft).toBeGreaterThan(0);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+
+    // A keyboard move into the Done lane, out of view to the right, brings it into view. Escape puts the card back.
+    await row.evaluate((e) => e.scrollTo({ left: 0 }));
+    const picked = card(lane(page, 'Next'), 'Login page is slow');
+    await picked.focus();
+    await page.keyboard.press('Space');
+    await expect(picked).toHaveAttribute('aria-pressed', 'true');
+    await expect(async () => {
+        await page.keyboard.press('ArrowRight');
+        await expect(card(lane(page, 'Done'), 'Login page is slow')).toBeInViewport({ timeout: 1000 });
+    }).toPass({ timeout: 10_000 });
+    expect((await box(row)).scrollLeft).toBeGreaterThan(0);
+    await page.keyboard.press('Escape');
+    await expect(card(lane(page, 'Next'), 'Login page is slow')).toBeVisible();
+
+    // On a phone each lane is capped below the window height and scrolls its own cards, so the row's scrollbar fits on screen.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await row.evaluate((e) => e.scrollTo({ left: 0 }));
+    await row.evaluate((e) => e.scrollIntoView({ block: 'start' }));
+    const phone = await box(row);
+    expect(phone.bottom).toBeLessThanOrEqual(844);
+    const phoneList = await box(list);
+    expect(phoneList.scrollHeight).toBeGreaterThan(phoneList.clientHeight);
+    const dir = process.env.E2E_SCREENSHOT_DIR;
+    if (dir) await page.screenshot({ path: join(dir, 'board-phone-390.png') });
 });
