@@ -4,7 +4,8 @@ namespace TumoIssues.Api.Sync;
 
 /// <summary>
 /// Runs the catch-up sync once at start and then every <see cref="SyncOptions.Interval"/>, or later when GitHub's rate
-/// limit asks for it. Between runs it syncs each repository put in the <see cref="SyncQueue"/> right away.
+/// limit asks for it. Between runs it syncs each repository put in the <see cref="SyncQueue"/> right away, and starts
+/// the next run at once when the queue holds a request for a full run.
 /// </summary>
 public sealed partial class CatchUpService(
     CatchUpSync sync,
@@ -25,7 +26,12 @@ public sealed partial class CatchUpService(
             while (await WaitForQueueAsync(nextRun - time.GetUtcNow(), stoppingToken))
             {
                 while (queue.Reader.TryRead(out var repositoryId))
-                    await GuardAsync(ct => sync.SyncRepositoryAsync(repositoryId, ct), stoppingToken);
+                {
+                    if (repositoryId != SyncQueue.WakeUp)
+                        await GuardAsync(ct => sync.SyncRepositoryAsync(repositoryId, ct), stoppingToken);
+                }
+                if (queue.TryTakeFullRunRequest())
+                    break;
             }
         }
     }
