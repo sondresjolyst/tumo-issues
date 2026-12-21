@@ -31,6 +31,7 @@ vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn() }) }))
 vi.mock('@/services/board', () => ({ getBoard: vi.fn(), moveBoardCard: vi.fn(), getColumns: vi.fn() }));
 vi.mock('@/services/labels', () => ({ getLabels: vi.fn() }));
 vi.mock('@/services/repos', () => ({ getRepos: vi.fn(), getRepoLabels: vi.fn() }));
+vi.mock('@/services/savedReplies', () => ({ getSavedReplies: vi.fn().mockResolvedValue([]) }));
 vi.mock('@/services/issues', () => ({
     getIssue: vi.fn(),
     savePlan: vi.fn(),

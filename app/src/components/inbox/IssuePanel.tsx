@@ -11,6 +11,7 @@ import { getColumns } from '@/services/board';
 import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
 import { PRIORITIES, type BoardColumn, type IssueDetail, type Plan, type PlanRequest, type Priority } from '@/services/types';
 import { LabelEditor } from './LabelEditor';
+import { SavedReplyPicker } from './SavedReplyPicker';
 
 export interface IssuePanelProps {
     issueId: number;
@@ -61,7 +62,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     const [actionError, setActionError] = useState<string | null>(null);
     const noteHelpId = useId();
     const signInId = useId();
-    const savedReplyId = useId();
+    const replyRef = useRef<HTMLDivElement>(null);
     const columnsErrorId = useId();
 
     // The plan as the owner last set it here, and as the server last confirmed it.
@@ -191,6 +192,15 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         } finally {
             setPending(null);
         }
+    };
+
+    const insertSavedReply = (body: string) => {
+        const next = reply.trim() === '' ? body : `${reply}\n\n${body}`;
+        setReply(next);
+        writeDraft(issueId, next);
+        setReplyError(undefined);
+        // The text area keeps its own ref inside app-kit, so find it by its marker.
+        replyRef.current?.querySelector<HTMLTextAreaElement>('[data-reply-box]')?.focus();
     };
 
     const toggleState = async () => {
@@ -360,7 +370,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                         </span>
                     </div>
 
-                    <div className="flex flex-col gap-2 border-t border-gray-200 pt-4">
+                    <div ref={replyRef} className="flex flex-col gap-2 border-t border-gray-200 pt-4">
                         {githubSignInNeeded && (
                             <Alert variant="warning">
                                 <span id={signInId}>Sign in again to act on GitHub</span>{' '}
@@ -384,12 +394,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                             }}
                         />
                         <div className="flex flex-wrap items-center gap-2">
-                            <select aria-label="Saved reply" disabled aria-describedby={savedReplyId} className={selectClass}>
-                                <option>Saved reply</option>
-                            </select>
-                            <span id={savedReplyId} className="text-xs text-gray-600">
-                                Coming soon
-                            </span>
+                            <SavedReplyPicker disabled={pending === 'comment'} onPick={insertSavedReply} />
                             <button
                                 type="button"
                                 disabled={githubBlocked}

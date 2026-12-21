@@ -5,6 +5,7 @@ import { IssuePanel } from '@/components/inbox/IssuePanel';
 import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
 import { getRepoLabels } from '@/services/repos';
 import { getColumns } from '@/services/board';
+import { getSavedReplies } from '@/services/savedReplies';
 import type { IssueComment, IssueDetail, Plan } from '@/services/types';
 import { coded, columns, issue } from './fixtures';
 
@@ -17,6 +18,7 @@ vi.mock('@/services/issues', () => ({
 }));
 vi.mock('@/services/repos', () => ({ getRepos: vi.fn(), getRepoLabels: vi.fn() }));
 vi.mock('@/services/board', () => ({ getColumns: vi.fn() }));
+vi.mock('@/services/savedReplies', () => ({ getSavedReplies: vi.fn() }));
 
 function Harness() {
     const [signInNeeded, setSignInNeeded] = useState(false);
@@ -38,6 +40,10 @@ describe('IssuePanel', () => {
         sessionStorage.clear();
         vi.mocked(getIssue).mockReset().mockResolvedValue(issue());
         vi.mocked(getColumns).mockReset().mockResolvedValue(columns);
+        vi.mocked(getSavedReplies).mockReset().mockResolvedValue([
+            { id: 1, title: 'Thanks', body: 'Thanks for the report.', updatedAt: '2026-12-01T00:00:00Z' },
+            { id: 2, title: 'Need logs', body: 'Can you send the logs?', updatedAt: '2026-12-01T00:00:00Z' },
+        ]);
         vi.mocked(savePlan).mockReset();
         vi.mocked(postComment).mockReset();
         vi.mocked(setIssueState).mockReset();
@@ -59,9 +65,7 @@ describe('IssuePanel', () => {
         expect(within(panel).getByRole('combobox', { name: 'Priority' })).toHaveValue('Normal');
         // The body is Markdown.
         expect(within(panel).getByText('3.2.0').tagName).toBe('STRONG');
-        const saved = within(panel).getByRole('combobox', { name: 'Saved reply' });
-        expect(saved).toBeDisabled();
-        expect(saved).toHaveAccessibleDescription('Coming soon');
+        expect(within(panel).getByRole('combobox', { name: 'Saved reply' })).toBeInTheDocument();
     });
 
     it('panel lists the board columns from the api', async () => {
@@ -171,6 +175,52 @@ describe('IssuePanel', () => {
         await user.click(screen.getByRole('button', { name: 'Comment' }));
         await waitFor(() => expect(reply).toHaveValue(''));
         expect(sessionStorage.length).toBe(0);
+    });
+
+    it('saved reply fills an empty reply box', async () => {
+        const user = userEvent.setup();
+        render(<Harness />);
+        const picker = await screen.findByRole('combobox', { name: 'Saved reply' });
+        await waitFor(() => expect(picker).toBeEnabled());
+        await user.selectOptions(picker, 'Thanks');
+
+        const reply = screen.getByRole('textbox', { name: 'Reply on GitHub' });
+        expect(reply).toHaveValue('Thanks for the report.');
+        expect(reply).toHaveFocus();
+        expect(picker).toHaveValue('');
+        expect(sessionStorage.length).toBe(1);
+    });
+
+    it('saved reply appends after existing text', async () => {
+        const user = userEvent.setup();
+        render(<Harness />);
+        const reply = await screen.findByRole('textbox', { name: 'Reply on GitHub' });
+        await user.type(reply, 'Hi there');
+        const picker = screen.getByRole('combobox', { name: 'Saved reply' });
+        await waitFor(() => expect(picker).toBeEnabled());
+        await user.selectOptions(picker, 'Need logs');
+
+        expect(reply).toHaveValue('Hi there\n\nCan you send the logs?');
+        expect(JSON.stringify(Object.values(sessionStorage))).toContain('Can you send the logs?');
+    });
+
+    it('saved reply picker says where to add replies when there are none', async () => {
+        vi.mocked(getSavedReplies).mockResolvedValue([]);
+        render(<Harness />);
+        const picker = await screen.findByRole('combobox', { name: 'Saved reply' });
+        await waitFor(() => expect(picker).toHaveAccessibleDescription('Add saved replies in Settings'));
+        expect(picker).toBeDisabled();
+        expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
+    });
+
+    it('saved reply stays usable while github needs a new sign-in', async () => {
+        const user = userEvent.setup();
+        vi.mocked(postComment).mockRejectedValue(coded('githubSignInNeeded'));
+        render(<Harness />);
+        await user.type(await screen.findByRole('textbox', { name: 'Reply on GitHub' }), 'x');
+        await user.click(screen.getByRole('button', { name: 'Comment' }));
+        await screen.findByText('Sign in again to act on GitHub');
+        expect(screen.getByRole('combobox', { name: 'Saved reply' })).toBeEnabled();
     });
 
     it('a failed save falls back to the plan the server holds', async () => {

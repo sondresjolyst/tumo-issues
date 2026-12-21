@@ -12,6 +12,7 @@ import { coded, columns, issue, item, page, repos } from './fixtures';
 vi.mock('next/navigation', async () => (await import('./navigation')).navigationMock());
 vi.mock('@/services/inbox', () => ({ getInbox: vi.fn(), triage: vi.fn() }));
 vi.mock('@/services/repos', () => ({ getRepos: vi.fn(), getRepoLabels: vi.fn() }));
+vi.mock('@/services/savedReplies', () => ({ getSavedReplies: vi.fn().mockResolvedValue([]) }));
 vi.mock('@/services/board', () => ({ getColumns: vi.fn() }));
 vi.mock('@/services/issues', () => ({
     getIssue: vi.fn(),

@@ -14,6 +14,7 @@ vi.mock('@/services/issueList', () => ({ listIssues: vi.fn(), runBulk: vi.fn() }
 vi.mock('@/services/board', () => ({ getColumns: vi.fn() }));
 vi.mock('@/services/labels', () => ({ getLabels: vi.fn() }));
 vi.mock('@/services/repos', () => ({ getRepos: vi.fn(), getRepoLabels: vi.fn().mockResolvedValue([]) }));
+vi.mock('@/services/savedReplies', () => ({ getSavedReplies: vi.fn().mockResolvedValue([]) }));
 vi.mock('@/services/issues', () => ({
     getIssue: vi.fn(),
     savePlan: vi.fn(),
