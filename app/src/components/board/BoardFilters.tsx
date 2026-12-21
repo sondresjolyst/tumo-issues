@@ -60,7 +60,7 @@ export function BoardFilters({ filters, onChange, repos, reposLoading, labels, l
             <input
                 type="search"
                 aria-label="Search issues"
-                placeholder="Search title or body"
+                placeholder="Search title or #number"
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 className="max-w-80 min-w-0 flex-[1_1_220px] rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"

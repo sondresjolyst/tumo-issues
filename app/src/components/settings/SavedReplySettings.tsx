@@ -136,16 +136,11 @@ export function SavedReplySettings() {
 
     return (
         <section aria-labelledby="settings-replies" className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 id="settings-replies" className="text-lg font-semibold">
-                    Saved replies
-                </h2>
-                <div className="flex flex-wrap items-center gap-2">
-                    {formOpen && (
-                        <span id={openFormId} className="text-xs text-gray-600">
-                            Save or cancel the open reply first
-                        </span>
-                    )}
+            <div className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 id="settings-replies" className="text-lg font-semibold">
+                        Saved replies
+                    </h2>
                     <button
                         type="button"
                         disabled={formOpen}
@@ -156,6 +151,9 @@ export function SavedReplySettings() {
                         New saved reply
                     </button>
                 </div>
+                <p id={openFormId} className="min-h-4 text-xs text-gray-600">
+                    {formOpen ? 'Save or cancel the open reply first' : ''}
+                </p>
             </div>
             {error && <Alert variant="error">{error}</Alert>}
             {!replies && !error && <p className="text-sm text-gray-600">Loading...</p>}
