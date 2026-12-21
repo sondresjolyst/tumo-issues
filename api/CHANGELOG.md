@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.2.1...api-v0.3.0) (2026-12-21)
+
+
+### Features
+
+* add board, labels, issue lists, bulk actions and settings ([#10](https://github.com/sondresjolyst/tumo-issues/issues/10)) ([85e779b](https://github.com/sondresjolyst/tumo-issues/commit/85e779bf331ecdc999e50d3d1630f9fb2c2cb8d3))
+
 ## [0.2.1](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.2.0...api-v0.2.1) (2026-12-21)
 
 
