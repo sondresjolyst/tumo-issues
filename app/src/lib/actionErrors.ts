@@ -15,6 +15,7 @@ const messages: Record<string, string> = {
     columnGone: 'The column is gone.',
     savedReplyGone: 'The saved reply is gone.',
     interrupted: 'The app restarted before it ran.',
+    ruleOff: 'The rule was switched off before it ran.',
 };
 
 export const errorCode = (err: unknown): string | undefined => apiErrorCode(err);

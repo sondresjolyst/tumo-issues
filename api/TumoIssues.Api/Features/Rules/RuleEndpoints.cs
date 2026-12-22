@@ -65,6 +65,9 @@ public sealed class RuleEndpoints : IEndpoint
     /// <summary>The unique index on lower("Name"), made in the migration's SQL.</summary>
     private const string NameIndex = "IX_Rules_Name_Lower";
 
+    /// <summary>The code of a write that did not run because its rule was switched off or deleted.</summary>
+    public const string RuleOff = "ruleOff";
+
     private static readonly TimeSpan RunsCountedFor = TimeSpan.FromDays(7);
 
     public void Map(IEndpointRouteBuilder app)
@@ -247,19 +250,45 @@ public sealed class RuleEndpoints : IEndpoint
         long id, RuleEnabledRequest request, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var changed = await db.Rules.Where(r => r.Id == id).ExecuteUpdateAsync(
             s => s.SetProperty(r => r.Enabled, request.Enabled).SetProperty(r => r.UpdatedAt, now), ct);
-        return changed == 0 ? Results.NotFound() : Results.NoContent();
+        if (changed == 0)
+            return Results.NotFound();
+        if (!request.Enabled)
+            await StopWritesAsync(db, id, now, ct);
+        await transaction.CommitAsync(ct);
+        return Results.NoContent();
     }
 
-    private static async Task<IResult> DeleteAsync(long id, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> DeleteAsync(long id, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var rule = await db.Rules.AsNoTracking().Where(r => r.Id == id).Select(r => new { r.IsBuiltIn }).SingleOrDefaultAsync(ct);
         if (rule is null)
             return Results.NotFound();
         if (rule.IsBuiltIn)
             return Conflict("ruleBuiltIn");
+        // Before the delete, which takes the rule's runs with it.
+        await StopWritesAsync(db, id, clock.GetUtcNow(), ct);
         await db.Rules.Where(r => r.Id == id).ExecuteDeleteAsync(ct);
+        await transaction.CommitAsync(ct);
         return Results.NoContent();
+    }
+
+    /// <summary>
+    /// Ends the GitHub writes of the rule that have not run yet, such as those waiting for the owner's next sign-in,
+    /// so a rule switched off or deleted writes nothing more.
+    /// </summary>
+    private static Task<int> StopWritesAsync(AppDbContext db, long ruleId, DateTimeOffset now, CancellationToken ct)
+    {
+        var runs = db.RuleRuns.Where(r => r.RuleId == ruleId).Select(r => (long?)r.Id);
+        return db.OwnerWrites
+            .Where(w => runs.Contains(w.RuleRunId) && (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.Status, OwnerWriteStatus.NotAttempted)
+                .SetProperty(w => w.Code, RuleOff)
+                .SetProperty(w => w.EchoPending, false)
+                .SetProperty(w => w.FinishedAt, now), ct);
     }
 }

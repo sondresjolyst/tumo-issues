@@ -153,6 +153,46 @@ public sealed class RuleTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
         await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rule_switched_off_or_deleted_writes_nothing_more(bool delete)
+    {
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct));
+        using var client = await factory.SignedInClientAsync();
+        var rule = (await (await PostAsync(client, Request("Customer", AddLabel("customer")))).Content.ReadFromJsonAsync<RuleDto>(ReadSeed.Json, Ct))!;
+        OwnerWrite Write(OwnerWriteStatus status) => new()
+        {
+            Kind = OwnerWriteKind.AddLabel, IssueId = 7, Value = "customer", Status = status, CreatedAt = ReadSeed.T0, NotBefore = ReadSeed.T0,
+        };
+        // The owner is signed out, so one write waits for the next sign-in. Another rule's write is left alone.
+        var mine = new[] { Write(OwnerWriteStatus.Done), Write(OwnerWriteStatus.Waiting), Write(OwnerWriteStatus.Queued) };
+        var other = Write(OwnerWriteStatus.Queued);
+        var myRun = new RuleRun { RuleId = rule.Id, EventKey = "a", IssueId = 7, RepoName = "repo", Number = 7, FiredAt = ReadSeed.T0 };
+        var otherRun = new RuleRun { RuleId = Rule.CloseRuleId, EventKey = "b", IssueId = 7, RepoName = "repo", Number = 7, FiredAt = ReadSeed.T0 };
+        await _seed.SaveAsync(db => db.RuleRuns.AddRange(myRun, otherRun));
+        foreach (var w in mine)
+            w.RuleRunId = myRun.Id;
+        other.RuleRunId = otherRun.Id;
+        await _seed.SaveAsync(db => db.OwnerWrites.AddRange([.. mine, other]));
+
+        var response = delete
+            ? await client.DeleteAsync($"/api/rules/{rule.Id}", Ct)
+            : await client.PutAsJsonAsync($"/api/rules/{rule.Id}/enabled", new { enabled = false }, Ct);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var writes = await _seed.WithDbAsync(db => db.OwnerWrites.AsNoTracking().OrderBy(w => w.Id).Select(w => new { w.Status, w.Code }).ToListAsync(Ct));
+        Assert.Equal(
+            [
+                (OwnerWriteStatus.Done, (string?)null),
+                (OwnerWriteStatus.NotAttempted, RuleEndpoints.RuleOff),
+                (OwnerWriteStatus.NotAttempted, RuleEndpoints.RuleOff),
+                (OwnerWriteStatus.Queued, null),
+            ],
+            writes.Select(w => (w.Status, w.Code)));
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct));
+    }
+
     [Fact]
     public async Task Rule_name_taken_ignoring_case_is_refused()
     {
