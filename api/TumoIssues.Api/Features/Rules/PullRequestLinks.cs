@@ -34,7 +34,7 @@ public static class PullRequestLinks
     {
         ArgumentNullException.ThrowIfNull(db);
         var pulls = await db.Issues
-            .Where(i => i.IsPullRequest)
+            .Where(i => i.IsPullRequest && i.DeletedAt == null)
             .Join(db.Repositories, i => i.RepositoryId, r => r.Id, (i, r) => new { i.RepositoryId, r.FullName, i.Number, i.Body })
             .ToListAsync(ct);
         var stored = (await db.PullRequestLinks.ToListAsync(ct))
