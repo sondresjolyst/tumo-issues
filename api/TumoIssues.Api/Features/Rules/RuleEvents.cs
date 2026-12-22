@@ -45,8 +45,8 @@ public sealed class RuleEvents
         }
     }
 
-    /// <summary>Drops the matching events, such as a rule write's own label in GitHub's answer.</summary>
-    public void RemoveWhere(Predicate<RuleEvent> match) => _events.RemoveAll(match);
+    /// <summary>Drops the matching events, such as a rule write's own label in GitHub's answer, and returns how many.</summary>
+    public int RemoveWhere(Predicate<RuleEvent> match) => _events.RemoveAll(match);
 
     public void Clear()
     {

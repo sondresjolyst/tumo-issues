@@ -393,10 +393,11 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
                 events.Clear();
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
                 await answer.Store(writer, ct);
-                if (write.BulkRunId is null)
-                    events.RemoveWhere(answer.IsOwn);
+                // When the answer stored the label or comment, the webhook that echoes it changes nothing stored and
+                // fires no event, so no echo is waited for.
+                var storedOwn = write.BulkRunId is null && events.RemoveWhere(answer.IsOwn) > 0;
                 await rules.FireAsync(ct);
-                await MarkDoneAsync(db, write.Id, ct);
+                await MarkDoneAsync(db, write.Id, ct, noEcho: storedOwn);
                 await transaction.CommitAsync(ct);
             });
         }
@@ -411,8 +412,11 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
         }
     }
 
-    /// <summary>Leaves <see cref="OwnerWrite.EchoPending"/> alone, because the echo may have cleared it meanwhile.</summary>
-    private Task<int> MarkDoneAsync(AppDbContext db, long id, CancellationToken ct)
+    /// <summary>
+    /// Clears <see cref="OwnerWrite.EchoPending"/> when <paramref name="noEcho"/> says no echo will come. Otherwise
+    /// it is left alone, because the echo may have cleared it meanwhile.
+    /// </summary>
+    private Task<int> MarkDoneAsync(AppDbContext db, long id, CancellationToken ct, bool noEcho = false)
     {
         var now = time.GetUtcNow();
         return db.OwnerWrites
@@ -420,6 +424,7 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
             .ExecuteUpdateAsync(s => s
                 .SetProperty(w => w.Status, OwnerWriteStatus.Done)
                 .SetProperty(w => w.Code, (string?)null)
+                .SetProperty(w => w.EchoPending, w => w.EchoPending && !noEcho)
                 .SetProperty(w => w.FinishedAt, now), ct);
     }
 

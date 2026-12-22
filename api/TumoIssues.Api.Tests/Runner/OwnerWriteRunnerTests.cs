@@ -308,8 +308,8 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         Assert.Empty(await RunsAsync());
         var write = Assert.Single(await WritesAsync());
         Assert.Equal(OwnerWriteStatus.Done, write.Status);
-        // The webhook that echoes the label may still come, so the flag stays for it.
-        Assert.True(write.EchoPending);
+        // The label is stored now, so its echo by webhook changes nothing and no flag is kept for it.
+        Assert.False(write.EchoPending);
     }
 
     [Theory]
@@ -420,6 +420,23 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         Assert.Empty(await RunsAsync());
         var write = Assert.Single(await WritesAsync());
         Assert.Equal((OwnerWriteStatus.Done, false), (write.Status, write.EchoPending));
+    }
+
+    [Fact]
+    public async Task Label_added_again_soon_after_a_rule_write_fires_rules()
+    {
+        await PostIssueEventAsync("opened", []);
+        var rule = await AddRuleAsync("customer", "bug");
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, 3100000042, "customer"));
+        factory.GitHub.Map(HttpMethod.Post, "/repos/owner/garge-app/issues/42/labels", _ => FakeGitHub.Json(new[] { new GhLabel("customer", "ededed") }));
+        await factory.DrainAsync();
+
+        // The echo changes nothing stored. Then someone removes the label and adds it again a few minutes later.
+        await PostIssueEventAsync("labeled", ["customer"], "2026-12-20T09:10:00Z");
+        await PostIssueEventAsync("unlabeled", [], "2026-12-20T09:12:00Z");
+        await PostIssueEventAsync("labeled", ["customer"], "2026-12-20T09:14:00Z");
+
+        Assert.Equal([rule.Id], (await RunsAsync()).Select(r => r.RuleId));
     }
 
     /// <summary>An <c>issues</c> event for issue 42 of owner/garge-app with the labels given.</summary>
