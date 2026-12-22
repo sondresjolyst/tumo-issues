@@ -3,10 +3,14 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using SjolystInnovation.AppKit.GitHub;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
 using TumoIssues.Api.Tests.Fakes;
 using TumoIssues.Api.Tests.Infrastructure;
 using Xunit;
@@ -153,9 +157,11 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     [Fact]
     public async Task Tick_requeues_waiting_rows_when_a_token_is_back()
     {
-        var issue = SeedIssue(1);
+        var issue = SeedIssue(1, i => i.Labels = [new IssueLabel { Name = "z", Color = "ededed" }]);
         await SeedAsync(issue);
         await QueueAsync(
+            // Settled from the stored issue without a GitHub call, so it says nothing about the token.
+            Write(OwnerWriteKind.AddLabel, issue.Id, "z", OwnerWriteStatus.Waiting),
             Write(OwnerWriteKind.AddLabel, issue.Id, "a", OwnerWriteStatus.Waiting),
             Write(OwnerWriteKind.AddLabel, issue.Id, "b", OwnerWriteStatus.Waiting),
             Write(OwnerWriteKind.AddLabel, issue.Id, "c", OwnerWriteStatus.Waiting));
@@ -168,14 +174,18 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         await factory.Runner.TickAsync(Ct);
 
         Assert.Single(RepoRequests());
-        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Waiting, w.Status));
+        Assert.Equal(
+            [OwnerWriteStatus.Unchanged, OwnerWriteStatus.Waiting, OwnerWriteStatus.Waiting, OwnerWriteStatus.Waiting],
+            (await WritesAsync()).Select(w => w.Status));
 
         refused = false;
         await factory.Runner.TickAsync(Ct);
 
-        Assert.Equal([OwnerWriteStatus.Done, OwnerWriteStatus.Queued, OwnerWriteStatus.Queued], (await WritesAsync()).Select(w => w.Status));
+        Assert.Equal(
+            [OwnerWriteStatus.Unchanged, OwnerWriteStatus.Done, OwnerWriteStatus.Queued, OwnerWriteStatus.Queued],
+            (await WritesAsync()).Select(w => w.Status));
         await factory.DrainAsync();
-        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
+        Assert.All((await WritesAsync()).Skip(1), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
         Assert.Equal(4, RepoRequests().Count);
     }
 
@@ -282,6 +292,88 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         Assert.Equal(OwnerWriteStatus.Done, write.Status);
         // The webhook that echoes the label may still come, so the flag stays for it.
         Assert.True(write.EchoPending);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.Created)]
+    public async Task Comment_that_github_may_have_posted_is_never_sent_again(HttpStatusCode status)
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        var now = T0;
+        factory.Clock.Now = now;
+        await QueueAsync(Write(OwnerWriteKind.Comment, issue.Id, "Thanks."));
+        // A 502, or a 201 whose body never arrived whole, may come after GitHub posted the comment.
+        factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/comments", _ => new HttpResponseMessage(status) { Content = new StringContent("") });
+
+        await factory.DrainAsync();
+        factory.Clock.Now = now.AddMinutes(10);
+        await factory.DrainAsync();
+
+        Assert.Single(RepoRequests());
+        var write = Assert.Single(await WritesAsync());
+        Assert.Equal((OwnerWriteStatus.Failed, GitHubErrors.Unavailable), (write.Status, write.Code));
+        // The comment may still come back by webhook, so the flag stays for it.
+        Assert.True(write.EchoPending);
+    }
+
+    [Fact]
+    public async Task Failure_after_github_was_called_ends_the_row()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"));
+        // The token lookup inside the GitHub call fails, as when the database goes away during a token refresh.
+        await using var broken = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+            services.AddScoped<IGitHubUserTokens, BrokenTokens>()));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct));
+
+        var write = Assert.Single(await WritesAsync());
+        Assert.Equal((OwnerWriteStatus.Failed, OwnerWriteRunner.Interrupted), (write.Status, write.Code));
+        Assert.NotNull(write.FinishedAt);
+    }
+
+    private sealed class BrokenTokens : IGitHubUserTokens
+    {
+        public Task<string?> GetAccessTokenAsync(string userId, CancellationToken ct) =>
+            throw new InvalidOperationException("The database went away.");
+
+        public Task RemoveTokensAsync(string userId, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Failure_before_github_was_called_tries_the_row_again()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"));
+        await using var broken = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+            services.AddScoped<ActingUser>(_ => throw new InvalidOperationException("The database went away."))));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct));
+
+        Assert.Empty(RepoRequests());
+        var write = Assert.Single(await WritesAsync());
+        Assert.Equal((OwnerWriteStatus.Queued, 1, false), (write.Status, write.Attempts, write.EchoPending));
+        Assert.True(write.NotBefore > DateTimeOffset.UtcNow);
+    }
+
+    [Fact]
+    public async Task Rule_write_answer_still_fires_for_a_label_someone_else_added()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        // Someone added "urgent" on GitHub a moment before, and its webhook has not arrived yet.
+        factory.GitHub.Issues[Repo.FullName][0] = factory.GitHub.Issues[Repo.FullName][0] with { Labels = [new GhLabel("urgent", "ededed")] };
+        var urgent = await AddRuleAsync("urgent", "triage");
+        await AddRuleAsync("customer", "bug");
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
+
+        await factory.DrainAsync();
+
+        Assert.Equal([urgent.Id], (await RunsAsync()).Select(r => r.RuleId));
     }
 
     [Fact]
