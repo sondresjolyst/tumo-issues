@@ -11,6 +11,7 @@ import { getColumns } from '@/services/board';
 import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
 import { PRIORITIES, type BoardColumn, type IssueDetail, type Plan, type PlanRequest, type Priority } from '@/services/types';
 import { LabelEditor } from './LabelEditor';
+import { LinkedPullRequests } from './LinkedPullRequests';
 import { SavedReplyPicker } from './SavedReplyPicker';
 
 export interface IssuePanelProps {
@@ -324,6 +325,8 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                         describedBy={blockedBy}
                         onSave={saveLabels}
                     />
+
+                    <LinkedPullRequests pullRequests={detail.linkedPullRequests} />
 
                     <div className="rounded-[10px] border border-gray-200 px-4 py-3.5 text-sm text-gray-800">
                         {detail.body ? (

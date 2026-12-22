@@ -77,6 +77,15 @@ export interface IssueDetail {
     labels: IssueLabel[];
     comments: IssueComment[];
     plan: Plan | null;
+    linkedPullRequests: LinkedPullRequest[];
+}
+
+export interface LinkedPullRequest {
+    number: number;
+    title: string;
+    state: 'open' | 'merged' | 'closed';
+    htmlUrl: string;
+    authorLogin: string;
 }
 
 export interface PlanRequest {
@@ -126,6 +135,13 @@ export interface BoardCard {
     authorLogin: string;
     authorIsBot: boolean;
     rank: string;
+    /** Set only while a linked pull request is open. */
+    pullRequests?: PullRequestProgress | null;
+}
+
+export interface PullRequestProgress {
+    merged: number;
+    total: number;
 }
 
 export interface BoardLane {

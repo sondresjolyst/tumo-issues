@@ -34,6 +34,11 @@ export function CardBody({ card }: { card: Card }) {
                     )}
                 </span>
             )}
+            {card.pullRequests && (
+                <span className="text-xs text-gray-600">
+                    {card.pullRequests.merged} of {card.pullRequests.total} {card.pullRequests.total === 1 ? 'PR' : 'PRs'} merged
+                </span>
+            )}
         </>
     );
 }
