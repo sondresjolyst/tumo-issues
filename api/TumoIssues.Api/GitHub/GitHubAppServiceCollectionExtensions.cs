@@ -32,6 +32,7 @@ public static class GitHubAppServiceCollectionExtensions
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) });
         services.AddHttpContextAccessor();
         services.AddScoped<ActingUser>();
+        services.AddScoped<GitHubRequestMarker>();
         services.AddScoped<IActingUser>(sp => sp.GetRequiredService<ActingUser>());
         services.AddScoped<IGitHubUserClient>(sp => ActivatorUtilities.CreateInstance<GitHubUserClient>(
             sp, sp.GetRequiredService<IHttpClientFactory>().CreateClient(GitHubUserClient.HttpClientName)));

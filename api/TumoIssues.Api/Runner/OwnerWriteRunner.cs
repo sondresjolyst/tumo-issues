@@ -114,7 +114,7 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
                     case RunOutcome.Sent:
                         await RequeueWaitingAsync(ct);
                         return;
-                    case RunOutcome.Parked:
+                    case RunOutcome.Parked or RunOutcome.Unreached:
                         return;
                 }
             }
@@ -189,6 +189,9 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
         /// <summary>The owner had no valid token, so the row waits.</summary>
         Parked,
 
+        /// <summary>GitHub gave no answer that proves the token, such as a timeout or a 502.</summary>
+        Unreached,
+
         /// <summary>GitHub answered with the owner's token.</summary>
         Sent,
     }
@@ -213,7 +216,6 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
         if (claimed == 0)
             return RunOutcome.Skipped;
 
-        var calling = false;
         try
         {
             var write = await db.OwnerWrites.AsNoTracking().SingleAsync(w => w.Id == id, ct);
@@ -246,7 +248,6 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
             services.GetRequiredService<ActingUser>().Override = await OwnerAccount.FindUserIdAsync(db, owner, ct);
             var github = services.GetRequiredService<IGitHubUserClient>();
             Answer? answer;
-            calling = true;
             try
             {
                 answer = await SendAsync(github, write, target, ct);
@@ -255,7 +256,12 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
             {
                 LogWriteFailed(logger, write.Id, code);
                 await FailAsync(db, write, code, (ex as GitHubUnavailableException)?.RetryAfter, ct);
-                return code == GitHubErrors.SignInNeeded ? RunOutcome.Parked : RunOutcome.Sent;
+                return code switch
+                {
+                    GitHubErrors.SignInNeeded => RunOutcome.Parked,
+                    GitHubErrors.Unavailable when ex is GitHubUnavailableException { RetryAfter: null } => RunOutcome.Unreached,
+                    _ => RunOutcome.Sent,
+                };
             }
 
             if (answer is null)
@@ -268,7 +274,7 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
         {
             LogRunFailed(logger, id, ex);
             db.ChangeTracker.Clear();
-            await EndBrokenRunAsync(db, id, calling);
+            await EndBrokenRunAsync(db, id, services.GetRequiredService<GitHubRequestMarker>().Sent);
             throw;
         }
     }
@@ -277,11 +283,11 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
     /// Ends a row whose run failed outside GitHub's answers. Without a GitHub call it goes back to the queue, up to
     /// <see cref="MaxAttempts"/> tries. After the call started, whether GitHub took it is not known.
     /// </summary>
-    private async Task EndBrokenRunAsync(AppDbContext db, long id, bool calling)
+    private async Task EndBrokenRunAsync(AppDbContext db, long id, bool sent)
     {
         var now = time.GetUtcNow();
         var row = db.OwnerWrites.Where(w => w.Id == id && w.Status == OwnerWriteStatus.Running);
-        if (calling)
+        if (sent)
         {
             await row.ExecuteUpdateAsync(s => s
                 .SetProperty(w => w.Status, OwnerWriteStatus.Failed)

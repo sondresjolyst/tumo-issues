@@ -190,6 +190,24 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     }
 
     [Fact]
+    public async Task Tick_with_github_down_requeues_nothing()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(
+            Write(OwnerWriteKind.AddLabel, issue.Id, "a", OwnerWriteStatus.Waiting),
+            Write(OwnerWriteKind.AddLabel, issue.Id, "b", OwnerWriteStatus.Waiting));
+        factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/labels", _ => FakeGitHub.Json(new { message = "down" }, HttpStatusCode.BadGateway));
+
+        await factory.Runner.TickAsync(Ct);
+
+        Assert.Single(RepoRequests());
+        Assert.Equal(
+            [(OwnerWriteStatus.Queued, 1), (OwnerWriteStatus.Waiting, 0)],
+            (await WritesAsync()).Select(w => (w.Status, w.Attempts)));
+    }
+
+    [Fact]
     public async Task Rate_limit_delays_rule_writes_and_gives_up_after_five_tries()
     {
         var issue = SeedIssue(1);
@@ -324,15 +342,16 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         var issue = SeedIssue(1);
         await SeedAsync(issue);
         await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"));
-        // The token lookup inside the GitHub call fails, as when the database goes away during a token refresh.
-        await using var broken = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
-            services.AddScoped<IGitHubUserTokens, BrokenTokens>()));
+        // The request was on its way when something unexpected broke, so GitHub may have taken it.
+        factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/labels", _ => throw new InvalidOperationException("The connection broke."));
 
-        await Assert.ThrowsAnyAsync<Exception>(() => broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct));
+        await Assert.ThrowsAnyAsync<Exception>(factory.DrainAsync);
 
         var write = Assert.Single(await WritesAsync());
         Assert.Equal((OwnerWriteStatus.Failed, OwnerWriteRunner.Interrupted), (write.Status, write.Code));
         Assert.NotNull(write.FinishedAt);
+        // The label may still come back by webhook, so the flag stays for it.
+        Assert.True(write.EchoPending);
     }
 
     private sealed class BrokenTokens : IGitHubUserTokens
@@ -349,8 +368,9 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         var issue = SeedIssue(1);
         await SeedAsync(issue);
         await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"));
+        // The token lookup fails before any request leaves, as when the database goes away during a token refresh.
         await using var broken = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
-            services.AddScoped<ActingUser>(_ => throw new InvalidOperationException("The database went away."))));
+            services.AddScoped<IGitHubUserTokens, BrokenTokens>()));
 
         await Assert.ThrowsAnyAsync<Exception>(() => broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct));
 
