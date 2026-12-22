@@ -180,8 +180,11 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         Assert.Single(await RunsAsync());
     }
 
-    [Fact]
-    public async Task Linked_pr_gone_from_github_no_longer_blocks_the_close()
+    /// <summary>
+    /// Issue 1 has pull request 10 open and quiet for a day, and pull request 11 merged. The catch-up sync then looks
+    /// up pull request 10.
+    /// </summary>
+    private async Task QuietPullAndCatchUpAsync()
     {
         await IssueAsync();
         await PullAsync(10, "Fixes #1", PullState.Open, 9);
@@ -189,7 +192,6 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         await PullAsync(11, "Fixes #1", PullState.Merged, 10);
         Assert.Empty(await WritesAsync());
 
-        // A day later the catch-up sync finds that pull request 10, open and quiet since, is gone from GitHub.
         factory.GitHub.Repos.Add(GargeApp);
         var lastSync = new DateTimeOffset(2026, 12, 22, 11, 0, 0, TimeSpan.Zero);
         await QueryAsync(async db =>
@@ -204,11 +206,33 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         factory.GitHub.Map(HttpMethod.Get, "/repos/owner/garge-app/issues/10", _ => FakeGitHub.Json(new { message = "Not Found" }, HttpStatusCode.NotFound));
 
         await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+    }
+
+    private Task<List<int>> LinkedPullNumbersAsync() =>
+        QueryAsync(db => db.PullRequestLinks.OrderBy(l => l.PullRequestNumber).Select(l => l.PullRequestNumber).ToListAsync(Ct));
+
+    [Fact]
+    public async Task Linked_pr_gone_from_github_no_longer_blocks_the_close()
+    {
+        await QuietPullAndCatchUpAsync();
 
         var run = Assert.Single(await RunsAsync());
         AssertQueuedClose(await WritesAsync(), run, "Closed by #11.");
         Assert.False(await QueryAsync(db => db.Issues.AnyAsync(i => i.RepositoryId == RepoA && i.Number == 10, Ct)));
-        Assert.Equal([11], await QueryAsync(db => db.PullRequestLinks.Select(l => l.PullRequestNumber).ToListAsync(Ct)));
+        Assert.Equal([11], await LinkedPullNumbersAsync());
+    }
+
+    [Fact]
+    public async Task Linked_pr_not_found_in_a_repo_the_app_cannot_reach_keeps_its_links()
+    {
+        factory.GitHub.Map(HttpMethod.Get, "/repos/owner/garge-app", _ => FakeGitHub.Json(new { message = "Not Found" }, HttpStatusCode.NotFound));
+
+        await QuietPullAndCatchUpAsync();
+
+        Assert.Empty(await RunsAsync());
+        Assert.Empty(await WritesAsync());
+        Assert.True(await QueryAsync(db => db.Issues.AnyAsync(i => i.RepositoryId == RepoA && i.Number == 10, Ct)));
+        Assert.Equal([10, 11], await LinkedPullNumbersAsync());
     }
 
     [Fact]

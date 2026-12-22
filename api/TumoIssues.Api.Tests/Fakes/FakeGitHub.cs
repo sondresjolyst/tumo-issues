@@ -50,6 +50,10 @@ public sealed partial class FakeGitHub : HttpMessageHandler
             var issued = Interlocked.Increment(ref _tokensIssued);
             return Json(new { token = $"ghs_fake_{issued}", expires_at = InstallationTokenExpiresAt }, HttpStatusCode.Created);
         });
+        MapDefault(HttpMethod.Get, "/repos/{owner}/{repo}", r =>
+            Repos.FirstOrDefault(repo => string.Equals("/repos/" + repo.FullName, r.Path, StringComparison.OrdinalIgnoreCase)) is { } found
+                ? Json(found)
+                : Json(new { message = "Not Found" }, HttpStatusCode.NotFound));
         MapDefault(HttpMethod.Get, "/installation/repositories", r => Page(r, Repos, items => new { total_count = items.Count, repositories = items }));
         MapDefault(HttpMethod.Get, "/repos/{owner}/{repo}/issues", r => Served(r, Page(r, SinceFilter(ForRepo(Issues, r), r, i => i.UpdatedAt), items => items)));
         // Before the comment listing, which is added later and so wins over this route for "comments".

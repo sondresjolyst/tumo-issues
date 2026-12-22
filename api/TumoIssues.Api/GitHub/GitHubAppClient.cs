@@ -37,7 +37,10 @@ public interface IGitHubAppClient
 
     Task<IReadOnlyList<GhLabel>> ListLabelsAsync(string fullName, CancellationToken ct);
 
-    /// <summary>One issue or pull request by its number, or null when GitHub has it no more (404 or 410).</summary>
+    /// <summary>
+    /// One issue or pull request by its number, or null when GitHub has it no more (404 or 410) while the repository
+    /// still answers. A repository that answers 404 or 410 too throws <see cref="GitHubRepositoryGoneException"/>.
+    /// </summary>
     Task<GhIssue?> GetIssueAsync(string fullName, int number, CancellationToken ct);
 }
 
@@ -128,12 +131,16 @@ public sealed partial class GitHubAppClient : IGitHubAppClient, IDisposable
         }
         catch (StatusFailure failure) when (failure.Status is HttpStatusCode.NotFound or HttpStatusCode.Gone)
         {
-            return null;
+            // GitHub answers 404 too when the App lost the repository, so the item counts as gone only when the
+            // repository still answers.
         }
         catch (StatusFailure failure)
         {
             throw await TranslateAsync(failure.Status, fullName, installation: true, ct);
         }
+
+        await FetchAsync<GhRepository>(new Uri($"repos/{fullName}", UriKind.Relative), installation: true, fullName, ct);
+        return null;
     }
 
     private static string SinceQuery(DateTimeOffset? since) =>
