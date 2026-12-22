@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { LinkedPullRequest } from '@/services/types';
 
 const states = {
@@ -8,11 +9,14 @@ const states = {
 
 /** The pull requests that close the issue. Renders nothing when there are none. */
 export function LinkedPullRequests({ pullRequests }: { pullRequests: LinkedPullRequest[] }) {
+    const headingId = useId();
     if (pullRequests.length === 0) return null;
     return (
         <section className="flex flex-col gap-2">
-            <h3 className="text-[13px] font-semibold text-gray-700">Linked pull requests</h3>
-            <ul aria-label="Linked pull requests" className="flex flex-col gap-1.5">
+            <h3 id={headingId} className="text-[13px] font-semibold text-gray-700">
+                Linked pull requests
+            </h3>
+            <ul aria-labelledby={headingId} className="flex flex-col gap-1.5">
                 {pullRequests.map((pr) => {
                     const state = states[pr.state];
                     return (
