@@ -29,5 +29,8 @@ export default defineConfig({
         { name: 'board', testMatch: /board\.spec\.ts/, dependencies: ['panel'], use: { storageState: stateFile } },
         { name: 'bulk', testMatch: /bulk\.spec\.ts/, dependencies: ['board'], use: { storageState: stateFile } },
         { name: 'settings', testMatch: /settings\.spec\.ts/, dependencies: ['bulk'], use: { storageState: stateFile } },
+        { name: 'rules', testMatch: /rules\.spec\.ts/, dependencies: ['settings'], use: { storageState: stateFile } },
+        // Last, since it revokes the owner's GitHub tokens.
+        { name: 'pending', testMatch: /pending\.spec\.ts/, dependencies: ['rules'], use: { storageState: stateFile } },
     ],
 });

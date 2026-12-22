@@ -211,6 +211,8 @@ export async function startFakeGitHub(options: { clientSecret: string; appOrigin
     const writes: RecordedWrite[] = [];
     // The status the next write to an issue answers with, keyed by repo and number, set by the test run.
     const failNext = new Map<string, number>();
+    // How long every write waits before it is answered, set by the test run to watch progress.
+    let writeDelayMs = 0;
     const issueKey = (repo: string, number: number) => `${repo}#${number}`;
     const unhandled: string[] = [];
     let base = '';
@@ -285,6 +287,26 @@ export async function startFakeGitHub(options: { clientSecret: string; appOrigin
         }
         if (path === '/__e2e/fail' && method === 'DELETE') {
             failNext.clear();
+            return send(res, 200, {});
+        }
+        if (path === '/__e2e/repository' && method === 'POST') {
+            // The repository as a webhook carries it, for deliveries the test run shapes itself.
+            const wanted = JSON.parse(body) as { repo: string };
+            return send(res, 200, { repository: repoJsonByName(wanted.repo) });
+        }
+        if (path === '/__e2e/revoke' && method === 'POST') {
+            // The owner's tokens stop working, as when the GitHub App's authorization is revoked. A new sign-in issues new ones.
+            for (const map of [userTokens, refreshTokens]) {
+                for (const [issued, user] of map) if (user.id === owner.id) map.delete(issued);
+            }
+            return send(res, 200, {});
+        }
+        if (path === '/__e2e/delay' && method === 'POST') {
+            writeDelayMs = (JSON.parse(body) as { ms: number }).ms;
+            return send(res, 200, {});
+        }
+        if (path === '/__e2e/delay' && method === 'DELETE') {
+            writeDelayMs = 0;
             return send(res, 200, {});
         }
         if (path === '/__e2e/issue-shape' && method === 'POST') {
@@ -402,6 +424,7 @@ export async function startFakeGitHub(options: { clientSecret: string; appOrigin
             if (target && method !== 'GET') {
                 // Writes act as a person, so an installation token is refused here.
                 if (!actor) return send(res, 403, { message: 'Resource not accessible by integration' });
+                if (writeDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, writeDelayMs));
                 const failure = failNext.get(issueKey(repo.name, target.number));
                 if (failure !== undefined) {
                     failNext.delete(issueKey(repo.name, target.number));
