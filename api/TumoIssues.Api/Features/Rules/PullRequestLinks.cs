@@ -28,7 +28,8 @@ public static class PullRequestLinks
 
     /// <summary>
     /// Builds the links of every stored pull request from its stored body. Pull requests stored before links existed
-    /// get theirs this way. It changes nothing when the links are already right, so it runs on every start.
+    /// get theirs this way, and a pull request that is gone or deleted loses its links. It changes nothing when the
+    /// links are already right, so it runs on every start.
     /// </summary>
     public static async Task RebuildAsync(AppDbContext db, CancellationToken ct)
     {
@@ -41,6 +42,9 @@ public static class PullRequestLinks
             .ToLookup(l => (l.RepositoryId, l.PullRequestNumber));
         foreach (var pull in pulls)
             Replace(db, stored[(pull.RepositoryId, pull.Number)], pull.RepositoryId, pull.FullName, pull.Number, pull.Body);
+        var live = pulls.Select(p => (p.RepositoryId, p.Number)).ToHashSet();
+        foreach (var links in stored.Where(g => !live.Contains(g.Key)))
+            db.PullRequestLinks.RemoveRange(links);
         await db.SaveChangesAsync(ct);
     }
 }

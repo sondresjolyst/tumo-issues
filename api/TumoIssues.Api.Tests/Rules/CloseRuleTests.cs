@@ -181,6 +181,30 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
     }
 
     [Fact]
+    public async Task Deleted_pr_no_longer_counts_as_linked()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(11, "Fixes #1", PullState.Open, 9);
+        await QueryAsync(db => db.Issues.Where(i => i.RepositoryId == RepoA && i.Number == 10)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.DeletedAt, ClosedAt), Ct));
+
+        await PullAsync(11, "Fixes #1", PullState.Merged, 10);
+
+        var run = Assert.Single(await RunsAsync());
+        AssertQueuedClose(await WritesAsync(), run, "Closed by #11.");
+        Assert.Equal([11], await QueryAsync(db => LinkedPullRequests.For(db).Where(p => p.IssueId == IssueId).Select(p => p.Number).ToListAsync(Ct)));
+
+        // The start drops the links the deleted pull request still has.
+        await QueryAsync(async db =>
+        {
+            await PullRequestLinks.RebuildAsync(db, Ct);
+            return 0;
+        });
+        Assert.Equal([11], await QueryAsync(db => db.PullRequestLinks.Select(l => l.PullRequestNumber).ToListAsync(Ct)));
+    }
+
+    [Fact]
     public async Task Two_linked_prs_merging_at_once_close_the_issue_once()
     {
         await IssueAsync();

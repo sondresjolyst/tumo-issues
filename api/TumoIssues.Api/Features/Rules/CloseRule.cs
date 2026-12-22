@@ -36,7 +36,7 @@ public sealed class CloseRule(AppDbContext db, TimeProvider time)
 
         var pulls = await db.PullRequestLinks
             .Where(l => l.RepositoryId == repositoryId && l.IssueNumber == issueNumber)
-            .Join(db.Issues.Where(i => i.IsPullRequest),
+            .Join(db.Issues.Where(i => i.IsPullRequest && i.DeletedAt == null),
                 l => new { l.RepositoryId, Number = l.PullRequestNumber },
                 i => new { i.RepositoryId, i.Number },
                 (l, i) => new { i.Number, i.State, Merged = i.MergedAt != null })
