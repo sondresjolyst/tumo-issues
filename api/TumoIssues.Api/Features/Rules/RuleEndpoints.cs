@@ -1,9 +1,12 @@
+using System.Text.Json;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using TumoIssues.Api.Features.Board;
 using TumoIssues.Api.Features.Issues;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
 
 namespace TumoIssues.Api.Features.Rules;
 
@@ -68,6 +71,12 @@ public sealed class RuleEndpoints : IEndpoint
     /// <summary>The code of a write that did not run because its rule was switched off or deleted.</summary>
     public const string RuleOff = "ruleOff";
 
+    /// <summary>The code of a rule change refused because the rule's GitHub write was still being sent.</summary>
+    public const string RuleBusy = "ruleBusy";
+
+    /// <summary>The code of a write that did not run because its rule was changed after it was queued.</summary>
+    public const string RuleChanged = "ruleChanged";
+
     private static readonly TimeSpan RunsCountedFor = TimeSpan.FromDays(7);
 
     public void Map(IEndpointRouteBuilder app)
@@ -125,6 +134,10 @@ public sealed class RuleEndpoints : IEndpoint
             .ToList();
         rule.UpdatedAt = now;
     }
+
+    /// <summary>What decides when the rule acts and what it does, as text to compare.</summary>
+    private static string Behavior(Rule rule) =>
+        JsonSerializer.Serialize(new { rule.Trigger, rule.TriggerLabel, rule.Conditions, rule.Actions });
 
     private static Task<Dictionary<long, int>> RunCountsAsync(AppDbContext db, DateTimeOffset now, long? ruleId, CancellationToken ct)
     {
@@ -223,6 +236,8 @@ public sealed class RuleEndpoints : IEndpoint
         long id, RuleRequest request, IValidator<RuleRequest> validator, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (!await LockRuleAsync(db, id, ct))
+            return Conflict(RuleBusy);
         await ColumnEndpoints.LockAsync(db, ct);
         var rule = await db.Rules.SingleOrDefaultAsync(r => r.Id == id, ct);
         if (rule is null)
@@ -237,6 +252,7 @@ public sealed class RuleEndpoints : IEndpoint
             return Conflict("ruleNameTaken");
 
         var now = clock.GetUtcNow();
+        var before = Behavior(rule);
         Apply(rule, request, now);
         try
         {
@@ -246,6 +262,11 @@ public sealed class RuleEndpoints : IEndpoint
         {
             return Conflict("ruleNameTaken");
         }
+        // Writes queued under the old trigger, conditions or actions are not what the rule does now. A new name keeps them.
+        if (!rule.Enabled)
+            await StopWritesAsync(db, id, RuleOff, now, ct);
+        else if (Behavior(rule) != before)
+            await StopWritesAsync(db, id, RuleChanged, now, ct);
         await transaction.CommitAsync(ct);
         return Results.Ok(await DtoAsync(db, rule, now, ct));
     }
@@ -255,12 +276,14 @@ public sealed class RuleEndpoints : IEndpoint
     {
         var now = clock.GetUtcNow();
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (!await LockRuleAsync(db, id, ct))
+            return Conflict(RuleBusy);
         var changed = await db.Rules.Where(r => r.Id == id).ExecuteUpdateAsync(
             s => s.SetProperty(r => r.Enabled, request.Enabled).SetProperty(r => r.UpdatedAt, now), ct);
         if (changed == 0)
             return Results.NotFound();
         if (!request.Enabled)
-            await StopWritesAsync(db, id, now, ct);
+            await StopWritesAsync(db, id, RuleOff, now, ct);
         await transaction.CommitAsync(ct);
         return Results.NoContent();
     }
@@ -268,30 +291,57 @@ public sealed class RuleEndpoints : IEndpoint
     private static async Task<IResult> DeleteAsync(long id, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (!await LockRuleAsync(db, id, ct))
+            return Conflict(RuleBusy);
         var rule = await db.Rules.AsNoTracking().Where(r => r.Id == id).Select(r => new { r.IsBuiltIn }).SingleOrDefaultAsync(ct);
         if (rule is null)
             return Results.NotFound();
         if (rule.IsBuiltIn)
             return Conflict("ruleBuiltIn");
         // Before the delete, which takes the rule's runs with it.
-        await StopWritesAsync(db, id, clock.GetUtcNow(), ct);
+        await StopWritesAsync(db, id, RuleOff, clock.GetUtcNow(), ct);
         await db.Rules.Where(r => r.Id == id).ExecuteDeleteAsync(ct);
         await transaction.CommitAsync(ct);
         return Results.NoContent();
     }
 
     /// <summary>
-    /// Ends the GitHub writes of the rule that have not run yet, such as those waiting for the owner's next sign-in,
-    /// so a rule switched off or deleted writes nothing more.
+    /// Locks the rule for the rest of the transaction, first its sends and then its row. A write being sent holds
+    /// the send lock, and a rule run holds the row for share until it commits, so the writes they make are done or
+    /// there for <see cref="StopWritesAsync"/>. Both come before the column lock, as in a run. False when a send
+    /// held the rule longer than <see cref="OwnerWriteRunner.RuleLockWait"/>.
     /// </summary>
-    private static Task<int> StopWritesAsync(AppDbContext db, long ruleId, DateTimeOffset now, CancellationToken ct)
+    private static async Task<bool> LockRuleAsync(AppDbContext db, long id, CancellationToken ct)
+    {
+        // Only the wait for the send lock is bounded. The rest of the transaction waits as before.
+        var before = await db.Database.SqlQuery<string>($"SELECT current_setting('lock_timeout') AS \"Value\"").SingleAsync(ct);
+        var wait = ((long)OwnerWriteRunner.RuleLockWait.TotalMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        await db.Database.ExecuteSqlAsync($"SELECT set_config('lock_timeout', {wait}, true)", ct);
+        try
+        {
+            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({OwnerWriteRunner.RuleLockNamespace}, {(int)id})", ct);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
+        {
+            return false;
+        }
+        await db.Database.ExecuteSqlAsync($"SELECT set_config('lock_timeout', {before}, true)", ct);
+        await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Rules\" WHERE \"Id\" = {id} FOR UPDATE", ct);
+        return true;
+    }
+
+    /// <summary>
+    /// Ends the GitHub writes of the rule that have not run yet, such as those waiting for the owner's next sign-in,
+    /// so a rule switched off, changed or deleted writes nothing more under its old version.
+    /// </summary>
+    private static Task<int> StopWritesAsync(AppDbContext db, long ruleId, string code, DateTimeOffset now, CancellationToken ct)
     {
         var runs = db.RuleRuns.Where(r => r.RuleId == ruleId).Select(r => (long?)r.Id);
         return db.OwnerWrites
             .Where(w => runs.Contains(w.RuleRunId) && (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting))
             .ExecuteUpdateAsync(s => s
                 .SetProperty(w => w.Status, OwnerWriteStatus.NotAttempted)
-                .SetProperty(w => w.Code, RuleOff)
+                .SetProperty(w => w.Code, code)
                 .SetProperty(w => w.EchoPending, false)
                 .SetProperty(w => w.FinishedAt, now), ct);
     }

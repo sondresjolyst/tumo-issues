@@ -42,7 +42,12 @@ public sealed class RuleEngine(
         {
             if (await IsEchoAsync(e, now, ct))
                 continue;
-            rules ??= await db.Rules.AsNoTracking().Where(r => r.Enabled && !r.IsBuiltIn).OrderBy(r => r.Id).ToListAsync(ct);
+            // Locked for share until the caller commits, so an edit, switch or delete of a rule waits for the writes
+            // this run queues under the rule as it is now, and then ends them.
+            rules ??= await db.Rules
+                .FromSql($"SELECT * FROM \"Rules\" WHERE \"Enabled\" AND NOT \"IsBuiltIn\" ORDER BY \"Id\" FOR SHARE")
+                .AsNoTracking()
+                .ToListAsync(ct);
             if (!rules.Any(r => r.Trigger == e.Trigger) || await SubjectOfAsync(e, ct) is not { } subject)
                 continue;
             foreach (var rule in rules.Where(r => r.Trigger == e.Trigger && Matches(r, e, subject)))
@@ -66,6 +71,8 @@ public sealed class RuleEngine(
     /// </summary>
     private async Task<bool> IsEchoAsync(RuleEvent e, DateTimeOffset now, CancellationToken ct)
     {
+        if (e.Answered)
+            return false;
         OwnerWriteKind kind;
         Func<string?, bool> same;
         if (e.Trigger == RuleTrigger.LabelAdded && e.Label is { } label)
@@ -86,11 +93,21 @@ public sealed class RuleEngine(
         }
 
         var since = now - EchoWindow;
-        var pending = await db.OwnerWrites
-            .Where(w => w.IssueId == e.IssueId && w.Kind == kind && w.Origin == OwnerWriteOrigin.Rule && w.EchoPending && (w.Status == OwnerWriteStatus.Running || w.FinishedAt >= since))
+        var pending = (await db.OwnerWrites
+            .Where(w => w.IssueId == e.IssueId && w.Kind == kind && w.EchoPending && (w.Status == OwnerWriteStatus.Running || w.FinishedAt >= since))
             .OrderBy(w => w.Id)
-            .ToListAsync(ct);
-        if (pending.FirstOrDefault(w => same(w.Value)) is not { } echo)
+            .ToListAsync(ct)).Where(w => same(w.Value)).ToList();
+        var echo = pending.FirstOrDefault(w => w.Origin == OwnerWriteOrigin.Rule);
+        // The same change by a bulk or agent write that may have reached GitHub is theirs, even when its webhook comes
+        // before their answer is stored. Each such write claims one event. A rule write still running, or one that
+        // ended after it, is the likelier source, so its echo goes first.
+        var own = pending.FirstOrDefault(w => w.Origin != OwnerWriteOrigin.Rule);
+        if (own is not null && !(echo is not null && (echo.Status == OwnerWriteStatus.Running || echo.FinishedAt > own.FinishedAt)))
+        {
+            own.EchoPending = false;
+            return false;
+        }
+        if (echo is null)
             return false;
         echo.EchoPending = false;
         return true;

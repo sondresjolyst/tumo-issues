@@ -36,6 +36,13 @@ public interface IGitHubAppClient
     IAsyncEnumerable<GhComment> ListIssueCommentsSinceAsync(string fullName, DateTimeOffset? since, CancellationToken ct);
 
     Task<IReadOnlyList<GhLabel>> ListLabelsAsync(string fullName, CancellationToken ct);
+
+    /// <summary>
+    /// One issue or pull request by its number, or null when GitHub has it no more (404 or 410) while the repository
+    /// still answers. A repository that answers 404 or 410 too throws <see cref="GitHubRepositoryGoneException"/>, and
+    /// any other refusal of the repository throws <see cref="GitHubUnavailableException"/>, so nothing is removed.
+    /// </summary>
+    Task<GhIssue?> GetIssueAsync(string fullName, int number, CancellationToken ct);
 }
 
 /// <summary>GitHub could not answer now. The message never holds a response body or a token.</summary>
@@ -112,6 +119,44 @@ public sealed partial class GitHubAppClient : IGitHubAppClient, IDisposable
         await foreach (var page in PagesAsync<List<GhLabel>>($"repos/{fullName}/labels?per_page=100", fullName, ct))
             labels.AddRange(page);
         return labels;
+    }
+
+    public async Task<GhIssue?> GetIssueAsync(string fullName, int number, CancellationToken ct)
+    {
+        var bearer = await GetInstallationTokenAsync(ct);
+        try
+        {
+            using var response = await SendAsync(
+                new HttpRequestMessage(HttpMethod.Get, new Uri($"repos/{fullName}/issues/{number}", UriKind.Relative)), bearer, ct);
+            return await ReadAsync<GhIssue>(response, ct);
+        }
+        catch (StatusFailure failure) when (failure.Status is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+        {
+            // GitHub answers 404 too when the App lost the repository, so the item counts as gone only when the
+            // repository still answers.
+        }
+        catch (StatusFailure failure)
+        {
+            throw await TranslateAsync(failure.Status, fullName, installation: true, ct);
+        }
+
+        try
+        {
+            using var repository = await SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri($"repos/{fullName}", UriKind.Relative)), bearer, ct);
+        }
+        catch (StatusFailure failure) when (failure.Status is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+        {
+            throw new GitHubRepositoryGoneException(fullName);
+        }
+        catch (StatusFailure failure) when (failure.Status == HttpStatusCode.Unauthorized)
+        {
+            throw await TranslateAsync(failure.Status, fullName, installation: true, ct);
+        }
+        catch (StatusFailure failure)
+        {
+            throw new GitHubUnavailableException($"GitHub answered {(int)failure.Status} for the repository.");
+        }
+        return null;
     }
 
     private static string SinceQuery(DateTimeOffset? since) =>

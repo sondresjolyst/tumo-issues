@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using SjolystInnovation.AppKit.GitHub;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Models;
 using TumoIssues.Api.Runner;
@@ -317,6 +318,69 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         var writes = await WritesAsync();
         Assert.Equal([(OwnerWriteStatus.Failed, "interrupted"), (OwnerWriteStatus.Queued, null)], writes.Select(w => (w.Status, w.Code)));
         Assert.NotNull(writes[0].FinishedAt);
+    }
+
+    /// <summary>
+    /// A write queued by a rule transaction that began before the switch committed after it, so the switch did not
+    /// see it. A close rule comment put back behind its close while the switch ran is queued again the same way.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Write_of_a_rule_switched_off_or_deleted_meanwhile_is_not_sent(bool delete)
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        var rule = await AddRuleAsync("triage", "customer");
+        var run = new RuleRun { RuleId = rule.Id, EventKey = "a", IssueId = issue.Id, RepoName = Repo.Name, Number = 1, FiredAt = T0 };
+        await _seed.SaveAsync(db => db.RuleRuns.Add(run));
+        var write = Write(OwnerWriteKind.AddLabel, issue.Id, "customer");
+        write.RuleRunId = run.Id;
+        await QueueAsync(write);
+        await _seed.WithDbAsync(db => delete
+            ? db.Rules.Where(r => r.Id == rule.Id).ExecuteDeleteAsync(Ct)
+            : db.Rules.Where(r => r.Id == rule.Id).ExecuteUpdateAsync(s => s.SetProperty(r => r.Enabled, false), Ct));
+
+        await factory.DrainAsync();
+
+        Assert.Empty(RepoRequests());
+        var ended = Assert.Single(await WritesAsync());
+        Assert.Equal((OwnerWriteStatus.NotAttempted, RuleEndpoints.RuleOff, false), (ended.Status, ended.Code, ended.EchoPending));
+    }
+
+    [Fact]
+    public async Task Rule_switch_off_waits_for_a_write_being_sent()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        var rule = await AddRuleAsync("triage", "customer");
+        var run = new RuleRun { RuleId = rule.Id, EventKey = "a", IssueId = issue.Id, RepoName = Repo.Name, Number = 1, FiredAt = T0 };
+        await _seed.SaveAsync(db => db.RuleRuns.Add(run));
+        var write = Write(OwnerWriteKind.AddLabel, issue.Id, "customer");
+        write.Origin = OwnerWriteOrigin.Rule;
+        write.RuleRunId = run.Id;
+        await QueueAsync(write);
+        using var sending = new SemaphoreSlim(0);
+        using var release = new ManualResetEventSlim();
+        factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/labels", _ =>
+        {
+            sending.Release();
+            release.Wait(TimeSpan.FromSeconds(30), Ct);
+            return FakeGitHub.Json(new[] { new GhLabel("customer", "ededed") });
+        });
+        using var client = await factory.SignedInClientAsync();
+
+        var drain = Task.Run(() => factory.DrainAsync(), Ct);
+        Assert.True(await sending.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        var off = client.PutAsJsonAsync($"/api/rules/{rule.Id}/enabled", new RuleEnabledRequest(false), Ct);
+        await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+        var offWhileSending = off.IsCompleted;
+        release.Set();
+
+        Assert.Equal(HttpStatusCode.NoContent, (await off).StatusCode);
+        await drain;
+        Assert.False(offWhileSending);
+        Assert.Equal(OwnerWriteStatus.Done, Assert.Single(await WritesAsync()).Status);
     }
 
     [Fact]

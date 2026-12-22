@@ -145,7 +145,8 @@ public sealed partial class IssueActionEndpoints : IEndpoint
 
         try
         {
-            await StoreAsync(db, events, rules, ownerWrites, () => writer.UpsertCommentAsync(comment, id, isNew: true, ct), ct);
+            await StoreAsync(db, events, rules, ownerWrites, () => writer.UpsertCommentAsync(comment, id, isNew: true, ct),
+                e => e.CommentId == comment.Id, ct);
             var stored = await db.Comments
                 .Where(c => c.Id == comment.Id)
                 .Select(c => new CommentDto(c.Id, c.AuthorLogin, c.AuthorIsBot, c.Body, c.CreatedAt))
@@ -177,7 +178,7 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         {
             return result;
         }
-        return await StoreAndReadAsync(issue, target, id, db, writer, events, rules, ownerWrites, logger, ct);
+        return await StoreAndReadAsync(issue, target, id, db, writer, events, rules, ownerWrites, logger, _ => false, ct);
     }
 
     private static async Task<IResult> LabelsAsync(
@@ -195,16 +196,17 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         {
             return result;
         }
-        return await StoreAndReadAsync(issue, target, id, db, writer, events, rules, ownerWrites, logger, ct);
+        return await StoreAndReadAsync(issue, target, id, db, writer, events, rules, ownerWrites, logger,
+            e => e.Trigger == RuleTrigger.LabelAdded && request.Labels.Any(l => string.Equals(l.Trim(), e.Label?.Trim(), StringComparison.OrdinalIgnoreCase)), ct);
     }
 
     private static async Task<IResult> StoreAndReadAsync(
         GhIssue issue, Target target, long id, AppDbContext db, IssueWriter writer, RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites,
-        ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+        ILogger<IssueActionEndpoints> logger, Predicate<RuleEvent> own, CancellationToken ct)
     {
         try
         {
-            await StoreAsync(db, events, rules, ownerWrites, () => writer.UpsertIssueAsync(issue, target.RepositoryId, isNew: false, ct), ct);
+            await StoreAsync(db, events, rules, ownerWrites, () => writer.UpsertIssueAsync(issue, target.RepositoryId, isNew: false, ct), own, ct);
             return await IssueEndpoints.LoadDetailAsync(db, id, ct) is { } detail ? Results.Ok(detail) : Results.NotFound();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -215,10 +217,10 @@ public sealed partial class IssueActionEndpoints : IEndpoint
 
     /// <summary>
     /// Stores GitHub's answer and runs the rules it fires in one transaction, then wakes the runner when they queued
-    /// GitHub writes.
+    /// GitHub writes. The owner's own change, picked by <paramref name="own"/>, is never taken as a rule write's echo.
     /// </summary>
     private static async Task StoreAsync(
-        AppDbContext db, RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, Func<Task> store, CancellationToken ct)
+        AppDbContext db, RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, Func<Task> store, Predicate<RuleEvent> own, CancellationToken ct)
     {
         var queued = await db.RetryOnUniqueViolationAsync(async () =>
         {
@@ -226,6 +228,7 @@ public sealed partial class IssueActionEndpoints : IEndpoint
             events.Clear();
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             await store();
+            events.MarkAnswered(own);
             var fired = await rules.FireAsync(ct);
             await transaction.CommitAsync(ct);
             return fired;

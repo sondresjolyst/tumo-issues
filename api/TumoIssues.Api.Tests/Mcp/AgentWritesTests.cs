@@ -285,6 +285,45 @@ public sealed class AgentWritesTests(ApiFactory factory, PostgresFixture postgre
         Assert.Single(await _seed.WithDbAsync(db => db.RuleRuns.AsNoTracking().ToListAsync(Ct)));
     }
 
+    /// <summary>
+    /// A rule write that failed in a way GitHub may still have taken keeps its echo flag. The agent's identical change
+    /// is the agent's own, so it fires rules and leaves the flag for the rule write's own echo.
+    /// </summary>
+    [Theory]
+    [InlineData(OwnerWriteKind.AddLabel)]
+    [InlineData(OwnerWriteKind.Comment)]
+    public async Task Agent_change_like_a_failed_rule_write_still_fires_rules(OwnerWriteKind kind)
+    {
+        var issue = ReadSeed.Issue(Repo, 1);
+        await SeedAsync(issue);
+        factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/comments", _ => FakeGitHub.Json(
+            new GhComment(9200, $"https://api.github.test{RepoPath}/1", Owner, "Thanks", T0, T0), HttpStatusCode.Created));
+        var value = kind == OwnerWriteKind.AddLabel ? "customer" : "Thanks";
+        await _seed.SaveAsync(db =>
+        {
+            db.Rules.Add(new Rule
+            {
+                Name = "Triage",
+                Enabled = true,
+                Trigger = kind == OwnerWriteKind.AddLabel ? RuleTrigger.LabelAdded : RuleTrigger.CommentCreated,
+                TriggerLabel = kind == OwnerWriteKind.AddLabel ? "customer" : null,
+                Conditions = new RuleConditions(),
+                Actions = [new RuleAction { Kind = RuleActionKind.MarkTriaged }],
+            });
+            db.OwnerWrites.Add(new OwnerWrite
+            {
+                Kind = kind, IssueId = issue.Id, Value = value, Status = OwnerWriteStatus.Failed, Origin = OwnerWriteOrigin.Rule,
+                Code = GitHubErrors.Unavailable, EchoPending = true, CreatedAt = DateTimeOffset.UtcNow, NotBefore = DateTimeOffset.UtcNow,
+                FinishedAt = DateTimeOffset.UtcNow,
+            });
+        });
+
+        Assert.Equal("done", (await QueueAsync(kind, issue.Id, value)).Status);
+
+        Assert.Single(await _seed.WithDbAsync(db => db.RuleRuns.AsNoTracking().ToListAsync(Ct)));
+        Assert.True((await RowsAsync()).Single(w => w.Origin == OwnerWriteOrigin.Rule).EchoPending);
+    }
+
     [Fact]
     public async Task Parallel_identical_agent_comments_make_one_write()
     {

@@ -7,6 +7,9 @@ namespace TumoIssues.Api.GitHub;
 
 public static class GitHubAppServiceCollectionExtensions
 {
+    /// <summary>How long one GitHub request may take before it counts as unanswered.</summary>
+    public static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
+
     /// <summary>
     /// Adds <see cref="IGitHubAppClient"/> as a singleton, because it holds the installation token, and the scoped
     /// <see cref="IGitHubUserClient"/> that writes with the token of the signed-in owner.
@@ -20,14 +23,14 @@ public static class GitHubAppServiceCollectionExtensions
             {
                 var apiUrl = sp.GetRequiredService<IOptions<GitHubAppOptions>>().Value.ApiUrl;
                 client.BaseAddress = new Uri(apiUrl.TrimEnd('/') + "/");
-                client.Timeout = TimeSpan.FromSeconds(15);
+                client.Timeout = RequestTimeout;
             })
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) });
         services.AddHttpClient(GitHubUserClient.HttpClientName, (sp, client) =>
             {
                 var apiUrl = sp.GetRequiredService<IOptions<GitHubAppOptions>>().Value.ApiUrl;
                 client.BaseAddress = new Uri(apiUrl.TrimEnd('/') + "/");
-                client.Timeout = TimeSpan.FromSeconds(15);
+                client.Timeout = RequestTimeout;
             })
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) });
         services.AddHttpContextAccessor();

@@ -22,11 +22,25 @@ public sealed partial class OwnerWriteRunner(
     /// <summary>The code of a write a stopped process left running. Whether GitHub took it is not known.</summary>
     public const string Interrupted = "interrupted";
 
+    /// <summary>The code of a close rule comment that was not posted because the close it goes with failed.</summary>
+    public const string CloseFailed = "closeFailed";
+
     /// <summary>How many times a rule or agent write is tried while GitHub is unavailable before it fails.</summary>
     public const int MaxAttempts = 5;
 
     /// <summary>How long a rule or agent write waits after GitHub was unavailable and named no time.</summary>
     public static readonly TimeSpan RetryWait = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// The advisory lock family of a rule's sends, keyed by the rule ID. A rule write holds it for share from its
+    /// check that the rule is on through its send and stored answer. A switch, edit or delete of the rule takes it
+    /// alone, so it waits for a send in progress. It comes before the rule's row, the column lock (7_301_001), the
+    /// close rule lock (7_302_001) and the agent comment lock (7_303_001).
+    /// </summary>
+    public const int RuleLockNamespace = 7_304_001;
+
+    /// <summary>How long a switch, edit or delete of a rule waits for its send in progress: one GitHub request and its stored answer.</summary>
+    public static readonly TimeSpan RuleLockWait = GitHubAppServiceCollectionExtensions.RequestTimeout * 2;
 
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly SemaphoreSlim _sending = new(1, 1);
@@ -254,20 +268,63 @@ public sealed partial class OwnerWriteRunner(
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<AppDbContext>();
 
+        // The lock lives on the session, so the connection stays open until it is let go.
+        var ruleId = await db.OwnerWrites
+            .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Queued && w.Origin == OwnerWriteOrigin.Rule)
+            .Join(db.RuleRuns, w => w.RuleRunId, r => (long?)r.Id, (w, r) => (long?)r.RuleId)
+            .FirstOrDefaultAsync(ct);
+        if (ruleId is null)
+            return await RunRowLockedAsync(services, db, id, ct);
+        await db.Database.OpenConnectionAsync(ct);
+        try
+        {
+            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_lock_shared({RuleLockNamespace}, {(int)ruleId.Value})", ct);
+            try
+            {
+                return await RunRowLockedAsync(services, db, id, ct);
+            }
+            finally
+            {
+                await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_unlock_shared({RuleLockNamespace}, {(int)ruleId.Value})", CancellationToken.None);
+            }
+        }
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+    }
+
+    private async Task<RunOutcome> RunRowLockedAsync(IServiceProvider services, AppDbContext db, long id, CancellationToken ct)
+    {
+        // A rule switched off or deleted ends its writes, but a write queued by a rule transaction that began before
+        // the switch, or a close rule comment put back behind its close while the switch ran, can still be queued. It ends here
+        // before the claim, so nothing of a rule that is off reaches GitHub.
+        var now = time.GetUtcNow();
+        var ruleOff = await db.OwnerWrites
+            .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Queued && w.Origin == OwnerWriteOrigin.Rule && w.RuleRunId != null
+                && !db.RuleRuns.Any(r => r.Id == w.RuleRunId && db.Rules.Any(rule => rule.Id == r.RuleId && rule.Enabled)))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.Status, OwnerWriteStatus.NotAttempted)
+                .SetProperty(w => w.Code, RuleEndpoints.RuleOff)
+                .SetProperty(w => w.EchoPending, false)
+                .SetProperty(w => w.FinishedAt, now), ct);
+        if (ruleOff == 1)
+            return RunOutcome.NotSent;
+
         // The claim commits on its own before GitHub is called, so a webhook that echoes the write sees the flag.
         var claimed = await db.OwnerWrites
             .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Queued)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(w => w.Status, OwnerWriteStatus.Running)
-                .SetProperty(w => w.EchoPending, w => w.Origin == OwnerWriteOrigin.Rule && (w.Kind == OwnerWriteKind.AddLabel || w.Kind == OwnerWriteKind.Comment)), ct);
+                .SetProperty(w => w.EchoPending, w => w.Kind == OwnerWriteKind.AddLabel || w.Kind == OwnerWriteKind.Comment), ct);
         if (claimed == 0)
             return RunOutcome.Skipped;
 
         try
         {
             var write = await db.OwnerWrites.AsNoTracking().SingleAsync(w => w.Id == id, ct);
-            if (await HoldBehindCommentAsync(db, write, ct))
-                return RunOutcome.Held;
+            if (await CloseRuleCommentAsync(db, write, ct) is { } held)
+                return held;
 
             // A write that waited for days checks the issue as it is stored now before it calls GitHub.
             var target = await (
@@ -286,9 +343,6 @@ public sealed partial class OwnerWriteRunner(
                 OwnerWriteKind.RemoveLabel => !target.Labels.Any(l => SameLabel(l.Name, write.Value)),
                 OwnerWriteKind.Close => target.State == IssueState.Closed,
                 OwnerWriteKind.Reopen => target.State == IssueState.Open,
-                // The close rule's comment only goes with its close, so an issue closed meanwhile gets neither.
-                OwnerWriteKind.Comment => target.State == IssueState.Closed && write.RuleRunId is { } runId
-                    && await db.RuleRuns.AnyAsync(r => r.Id == runId && r.RuleId == Rule.CloseRuleId, ct),
                 _ => false,
             };
             if (unchanged)
@@ -334,33 +388,53 @@ public sealed partial class OwnerWriteRunner(
     }
 
     /// <summary>
-    /// Puts a rule close back while an earlier comment of the same rule run has not ended, so the comment is posted
-    /// first, as when it is tried again after a break. A waiting comment makes the close wait too. A queued one lends
-    /// the close its time. A failed comment does not hold the close, because closing is the main action, and its own
-    /// row shows the failure. True when the close was put back.
+    /// The close rule's comment goes only with its close. It waits while the close of its rule run has not ended, as
+    /// when the close is tried again after a break. After a close that GitHub took the comment is sent. A close that
+    /// found the issue closed already leaves the comment unchanged, and a failed one leaves it not attempted, so the
+    /// issue never stays open with a comment that says it was closed. Null when the write is sent as usual, else how
+    /// it ended.
     /// </summary>
-    private async Task<bool> HoldBehindCommentAsync(AppDbContext db, OwnerWrite write, CancellationToken ct)
+    private async Task<RunOutcome?> CloseRuleCommentAsync(AppDbContext db, OwnerWrite write, CancellationToken ct)
     {
-        if (write.Kind != OwnerWriteKind.Close || write.RuleRunId is not { } runId)
-            return false;
-        var comment = await db.OwnerWrites.AsNoTracking()
-            .Where(w => w.RuleRunId == runId && w.Kind == OwnerWriteKind.Comment && w.Id < write.Id
-                && (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting || w.Status == OwnerWriteStatus.Running))
+        if (write.Kind != OwnerWriteKind.Comment || write.RuleRunId is not { } runId
+            || !await db.RuleRuns.AnyAsync(r => r.Id == runId && r.RuleId == Rule.CloseRuleId, ct))
+            return null;
+        var close = await db.OwnerWrites.AsNoTracking()
+            .Where(w => w.RuleRunId == runId && w.Kind == OwnerWriteKind.Close)
             .OrderBy(w => w.Id)
             .Select(w => new { w.Status, w.NotBefore })
             .FirstOrDefaultAsync(ct);
-        if (comment is null)
-            return false;
-
-        // A comment still running belongs to another drain, so the close looks again after the usual wait.
-        var status = comment.Status == OwnerWriteStatus.Waiting ? OwnerWriteStatus.Waiting : OwnerWriteStatus.Queued;
-        var notBefore = comment.Status == OwnerWriteStatus.Running ? time.GetUtcNow() + RetryWait : comment.NotBefore;
-        await db.OwnerWrites
-            .Where(w => w.Id == write.Id && w.Status == OwnerWriteStatus.Running)
-            .ExecuteUpdateAsync(s => s
-                .SetProperty(w => w.Status, status)
-                .SetProperty(w => w.NotBefore, notBefore), ct);
-        return true;
+        switch (close?.Status)
+        {
+            case OwnerWriteStatus.Done:
+                // An issue reopened after the close no longer says what the comment says.
+                if (await db.Issues.AnyAsync(i => i.Id == write.IssueId && i.State == IssueState.Open, ct))
+                {
+                    await FinishAsync(db, write, OwnerWriteStatus.Unchanged, null, ct);
+                    return RunOutcome.NotSent;
+                }
+                return null;
+            case OwnerWriteStatus.Queued or OwnerWriteStatus.Waiting or OwnerWriteStatus.Running:
+                // The comment waits with a close that waits for sign-in, and stays queued otherwise. It looks again
+                // when a close that waits for its time is due, otherwise after the usual wait, so a comment saved
+                // before its close in an older run never holds the close back by coming first.
+                var now = time.GetUtcNow();
+                var status = close.Status == OwnerWriteStatus.Waiting ? OwnerWriteStatus.Waiting : OwnerWriteStatus.Queued;
+                var notBefore = close.Status != OwnerWriteStatus.Running && close.NotBefore > now ? close.NotBefore : now + RetryWait;
+                await db.OwnerWrites
+                    .Where(w => w.Id == write.Id && w.Status == OwnerWriteStatus.Running)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(w => w.Status, status)
+                        .SetProperty(w => w.EchoPending, false)
+                        .SetProperty(w => w.NotBefore, notBefore), ct);
+                return RunOutcome.Held;
+            case OwnerWriteStatus.Unchanged:
+                await FinishAsync(db, write, OwnerWriteStatus.Unchanged, null, ct);
+                return RunOutcome.NotSent;
+            default:
+                await FinishAsync(db, write, OwnerWriteStatus.NotAttempted, CloseFailed, ct);
+                return RunOutcome.NotSent;
+        }
     }
 
     /// <summary>
@@ -445,8 +519,11 @@ public sealed partial class OwnerWriteRunner(
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
                 await answer.Store(writer, ct);
                 // When the answer stored the label or comment, the webhook that echoes it changes nothing stored and
-                // fires no event, so no echo is waited for.
-                var storedOwn = write.Origin == OwnerWriteOrigin.Rule && events.RemoveWhere(answer.IsOwn) > 0;
+                // fires no event, so no echo is waited for. A bulk or agent write's own change fires from here.
+                var storedOwn = write.Origin != OwnerWriteOrigin.Rule || events.RemoveWhere(answer.IsOwn) > 0;
+                // A bulk or agent write is never a rule write's echo, even when a failed rule write made the same change.
+                if (write.Origin != OwnerWriteOrigin.Rule)
+                    events.MarkAnswered(answer.IsOwn);
                 await rules.FireAsync(ct);
                 await MarkDoneAsync(db, write.Id, ct, noEcho: storedOwn);
                 await transaction.CommitAsync(ct);

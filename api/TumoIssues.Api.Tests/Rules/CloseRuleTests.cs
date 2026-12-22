@@ -141,11 +141,11 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
     private static void AssertQueuedClose(List<OwnerWrite> writes, RuleRun run, string comment)
     {
         Assert.Equal(
-            [(OwnerWriteKind.Comment, comment, OwnerWriteStatus.Queued), (OwnerWriteKind.Close, null, OwnerWriteStatus.Queued)],
+            [(OwnerWriteKind.Close, null, OwnerWriteStatus.Queued), (OwnerWriteKind.Comment, comment, OwnerWriteStatus.Queued)],
             writes.Select(w => (w.Kind, w.Value, w.Status)));
         Assert.All(writes, w => Assert.Equal((IssueId, (long?)run.Id), (w.IssueId, w.RuleRunId)));
         Assert.Equal(
-            [(RuleActionKind.PostSavedReply, comment, "Queued", (long?)writes[0].Id), (RuleActionKind.Close, null, "Queued", writes[1].Id)],
+            [(RuleActionKind.Close, null, "Queued", (long?)writes[0].Id), (RuleActionKind.PostSavedReply, comment, "Queued", writes[1].Id)],
             run.Steps.Select(s => (s.Kind, s.Value, s.Status, s.OwnerWriteId)));
     }
 
@@ -169,15 +169,73 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         Assert.Equal(2, await factory.DrainAsync());
 
         var sent = RepoWrites();
-        Assert.Equal([(HttpMethod.Post, $"{IssuePath}/comments"), (HttpMethod.Patch, IssuePath)], sent.Select(r => (r.Method, r.Path)));
+        Assert.Equal([(HttpMethod.Patch, IssuePath), (HttpMethod.Post, $"{IssuePath}/comments")], sent.Select(r => (r.Method, r.Path)));
         Assert.All(sent, r => Assert.Equal("Bearer gho_fake_access", r.Authorization));
-        Assert.Equal("Closed by #10 and #11.", JsonElement.Parse(sent[0].Body).GetProperty("body").GetString());
+        Assert.Equal("Closed by #10 and #11.", JsonElement.Parse(sent[1].Body).GetProperty("body").GetString());
         Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
         var stored = await QueryAsync(async db => (
             (await db.Issues.SingleAsync(i => i.Id == IssueId, Ct)).State,
             await db.PlanItems.Where(p => p.IssueId == IssueId).Join(db.BoardColumns, p => p.ColumnId, c => c.Id, (p, c) => c.Role).SingleAsync(Ct)));
         Assert.Equal((IssueState.Closed, BoardColumnRole.Done), stored);
         Assert.Single(await RunsAsync());
+    }
+
+    /// <summary>
+    /// Issue 1 has pull request 10 open and quiet for a day, and pull request 11 merged. The catch-up sync then looks
+    /// up pull request 10.
+    /// </summary>
+    private async Task QuietPullAndCatchUpAsync()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(11, "Fixes #1", PullState.Open, 9);
+        await PullAsync(11, "Fixes #1", PullState.Merged, 10);
+        Assert.Empty(await WritesAsync());
+
+        factory.GitHub.Repos.Add(GargeApp);
+        var lastSync = new DateTimeOffset(2026, 12, 22, 11, 0, 0, TimeSpan.Zero);
+        await QueryAsync(async db =>
+        {
+            if (await db.SyncStates.FindAsync([RepoA], Ct) is not { } state)
+                db.SyncStates.Add(state = new SyncState { RepositoryId = RepoA });
+            state.LastSyncedAt = lastSync;
+            state.FirstSyncedAt = lastSync;
+            return await db.SaveChangesAsync(Ct);
+        });
+        factory.Clock.Now = lastSync.AddHours(1);
+        factory.GitHub.Map(HttpMethod.Get, "/repos/owner/garge-app/issues/10", _ => FakeGitHub.Json(new { message = "Not Found" }, HttpStatusCode.NotFound));
+
+        await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+    }
+
+    private Task<List<int>> LinkedPullNumbersAsync() =>
+        QueryAsync(db => db.PullRequestLinks.OrderBy(l => l.PullRequestNumber).Select(l => l.PullRequestNumber).ToListAsync(Ct));
+
+    [Fact]
+    public async Task Linked_pr_gone_from_github_no_longer_blocks_the_close()
+    {
+        await QuietPullAndCatchUpAsync();
+
+        var run = Assert.Single(await RunsAsync());
+        AssertQueuedClose(await WritesAsync(), run, "Closed by #11.");
+        Assert.False(await QueryAsync(db => db.Issues.AnyAsync(i => i.RepositoryId == RepoA && i.Number == 10, Ct)));
+        Assert.Equal([11], await LinkedPullNumbersAsync());
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, true)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    public async Task Linked_pr_not_found_in_a_repo_the_app_cannot_reach_keeps_its_links(HttpStatusCode repoStatus, bool repoRemoved)
+    {
+        factory.GitHub.Map(HttpMethod.Get, "/repos/owner/garge-app", _ => FakeGitHub.Json(new { message = "No" }, repoStatus));
+
+        await QuietPullAndCatchUpAsync();
+
+        Assert.Empty(await RunsAsync());
+        Assert.Empty(await WritesAsync());
+        Assert.True(await QueryAsync(db => db.Issues.AnyAsync(i => i.RepositoryId == RepoA && i.Number == 10, Ct)));
+        Assert.Equal([10, 11], await LinkedPullNumbersAsync());
+        Assert.Equal(repoRemoved, await QueryAsync(db => db.Repositories.Where(r => r.Id == RepoA).Select(r => r.RemovedAt != null).SingleAsync(Ct)));
     }
 
     [Fact]
@@ -321,7 +379,7 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
     }
 
     [Fact]
-    public async Task Close_waits_for_a_comment_that_is_tried_again()
+    public async Task Comment_waits_for_a_close_that_is_tried_again()
     {
         var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
         factory.Clock.Now = now;
@@ -330,7 +388,7 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         await PullAsync(10, "Fixes #1", PullState.Merged, 10);
         MapCommentAndClose();
 
-        // The comment breaks before any request leaves, so it is tried again after the usual wait.
+        // The close breaks before any request leaves, so it is tried again after the usual wait.
         await using (var broken = factory.WithWebHostBuilder(b => b.ConfigureServices(s => s.AddScoped<IGitHubUserTokens, BrokenTokens>())))
             await Assert.ThrowsAnyAsync<Exception>(() => broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct));
         Assert.Equal(0, await factory.DrainAsync());
@@ -340,12 +398,12 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         factory.Clock.Now = now + OwnerWriteRunner.RetryWait;
         Assert.Equal(2, await factory.DrainAsync());
 
-        Assert.Equal([(HttpMethod.Post, $"{IssuePath}/comments"), (HttpMethod.Patch, IssuePath)], RepoWrites().Select(r => (r.Method, r.Path)));
+        Assert.Equal([(HttpMethod.Patch, IssuePath), (HttpMethod.Post, $"{IssuePath}/comments")], RepoWrites().Select(r => (r.Method, r.Path)));
         Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
     }
 
     [Fact]
-    public async Task Close_runs_after_its_comment_failed()
+    public async Task Issue_stays_closed_when_its_comment_fails()
     {
         await IssueAsync();
         await PullAsync(10, "Fixes #1", PullState.Open, 9);
@@ -355,8 +413,70 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
 
         await factory.DrainAsync();
 
-        Assert.Equal([OwnerWriteStatus.Failed, OwnerWriteStatus.Done], (await WritesAsync()).Select(w => w.Status));
+        Assert.Equal([OwnerWriteStatus.Done, OwnerWriteStatus.Failed], (await WritesAsync()).Select(w => w.Status));
         Assert.Equal(IssueState.Closed, await QueryAsync(db => db.Issues.Where(i => i.Id == IssueId).Select(i => i.State).SingleAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Close_rule_comment_waits_with_a_close_that_waits_for_sign_in()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        factory.Clock.Now = now;
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        var close = (await WritesAsync()).Single(w => w.Kind == OwnerWriteKind.Close);
+        await QueryAsync(db => db.OwnerWrites.Where(w => w.Id == close.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(w => w.Status, OwnerWriteStatus.Waiting)
+            .SetProperty(w => w.NotBefore, now.AddMinutes(10)), Ct));
+
+        await factory.DrainAsync();
+
+        var comment = (await WritesAsync()).Single(w => w.Kind == OwnerWriteKind.Comment);
+        Assert.Equal((OwnerWriteStatus.Waiting, now.AddMinutes(10)), (comment.Status, comment.NotBefore));
+        Assert.Empty(RepoWrites());
+    }
+
+    [Fact]
+    public async Task Close_rule_comment_is_not_posted_on_an_issue_reopened_after_the_close()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        factory.Clock.Now = now;
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        MapCommentAndClose();
+        await QueryAsync(db => db.OwnerWrites.Where(w => w.Kind == OwnerWriteKind.Comment)
+            .ExecuteUpdateAsync(s => s.SetProperty(w => w.NotBefore, now.AddMinutes(10)), Ct));
+        await factory.DrainAsync();
+
+        // The owner reopens the issue before the comment is due.
+        await QueryAsync(db => db.Issues.Where(i => i.Id == IssueId).ExecuteUpdateAsync(s => s.SetProperty(i => i.State, IssueState.Open), Ct));
+        factory.Clock.Now = now.AddMinutes(10);
+        await factory.DrainAsync();
+
+        Assert.Equal([(HttpMethod.Patch, IssuePath)], RepoWrites().Select(r => (r.Method, r.Path)));
+        Assert.Equal([OwnerWriteStatus.Done, OwnerWriteStatus.Unchanged], (await WritesAsync()).Select(w => w.Status));
+    }
+
+    [Fact]
+    public async Task Close_rule_comment_is_not_posted_when_the_close_fails()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        MapCommentAndClose();
+        factory.GitHub.Map(HttpMethod.Patch, IssuePath, _ => FakeGitHub.Json(new { message = "Forbidden" }, HttpStatusCode.Forbidden));
+
+        await factory.DrainAsync();
+
+        Assert.Equal([(HttpMethod.Patch, IssuePath)], RepoWrites().Select(r => (r.Method, r.Path)));
+        var writes = await WritesAsync();
+        Assert.Equal(
+            [(OwnerWriteKind.Close, OwnerWriteStatus.Failed, "githubForbidden"), (OwnerWriteKind.Comment, OwnerWriteStatus.NotAttempted, OwnerWriteRunner.CloseFailed)],
+            writes.Select(w => (w.Kind, w.Status, w.Code)));
+        Assert.False(writes[1].EchoPending);
+        Assert.Equal(IssueState.Open, await QueryAsync(db => db.Issues.Where(i => i.Id == IssueId).Select(i => i.State).SingleAsync(Ct)));
     }
 
     [Fact]

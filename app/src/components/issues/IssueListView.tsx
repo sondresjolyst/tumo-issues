@@ -31,9 +31,13 @@ import { IssueTable, rowName } from './IssueTable';
 
 const POLL_MS = 30_000;
 
-/** The issues an action was asked for, in the order chosen, with the run that answers for them once it is known. */
+/**
+ * The issues an action was asked for, in the order chosen, with the run that answers for them once it is known and
+ * the filter it ran on.
+ */
 interface ShownRun {
     runId: number | null;
+    filterKey: string;
     rows: { id: number; name: string; leftOut: boolean }[];
 }
 
@@ -44,6 +48,16 @@ interface PageRun {
     label: string | null;
     total: number;
     finished: number;
+}
+
+/**
+ * Results of a run, and the filter they belong to. They show only on that filter. Once the run has ended, `missed`
+ * holds the issues that failed or were not tried.
+ */
+interface ShownResults {
+    filterKey: string;
+    named: NamedBulkResult[];
+    missed: number[] | null;
 }
 
 /** One named result per chosen issue. A closed issue left out of a move says why, and an issue the answer lacks was not tried. */
@@ -117,10 +131,10 @@ export function IssueListView() {
     const [labelsLoading, setLabelsLoading] = useState(true);
     const [repoLabels, setRepoLabels] = useState<ReadonlyMap<number, string[]>>(new Map());
     const [running, setRunning] = useState(false);
-    const [results, setResults] = useState<NamedBulkResult[] | null>(null);
+    const [results, setResults] = useState<ShownResults | null>(null);
     const [pageRun, setPageRun] = useState<PageRun | null>(null);
     // The run shown when the owner left the page is followed again until its first answer says whether it still
-    // runs, and its results show again, the final ones once it has ended.
+    // runs, and its results show again on the filter it ran on, the final ones once it has ended.
     const [kept] = useState(() => (typeof window === 'undefined' ? null : readBulkRun()));
     const [restoredId, setRestoredId] = useState(kept?.runId ?? null);
     const restored = useRef<StoredBulkRun | null>(kept);
@@ -159,22 +173,31 @@ export function IssueListView() {
     useVisiblePolling(poll, POLL_MS);
 
     // The run whose results show, so a run that finishes after a later action leaves that action's results alone.
-    const shown = useRef<ShownRun | null>(kept && { runId: kept.runId, rows: kept.rows });
+    const shown = useRef<ShownRun | null>(kept && { runId: kept.runId, filterKey: kept.filterKey, rows: kept.rows });
     const latestQuery = useRef(query);
     useEffect(() => {
         latestQuery.current = query;
     }, [query]);
 
-    const showResults = useCallback((named: NamedBulkResult[]) => {
-        setResults(named);
+    const showResults = useCallback((named: NamedBulkResult[], key: string) => {
+        setResults({ filterKey: key, named, missed: null });
         if (named.some((r) => r.code === GITHUB_SIGN_IN_NEEDED)) setGithubSignInNeeded(true);
     }, []);
 
-    /** Issues that failed or were not tried stay selected, so the owner can try them again. */
-    const keepMissed = useCallback(
-        (named: NamedBulkResult[]) => setSelected(new Set(named.filter((r) => !isDone(r)).map((r) => r.issueId))),
-        [],
-    );
+    /** Keeps the issues of an ended run that failed or were not tried, for the effect below to select. */
+    const keepMissed = useCallback((named: NamedBulkResult[], key: string) => {
+        const missed = named.filter((r) => !isDone(r)).map((r) => r.issueId);
+        setResults((current) => (current?.filterKey === key ? { ...current, missed } : current));
+    }, []);
+
+    // The missed issues are selected on the filter the run ran on, also on the way back to it, so the owner can try
+    // them again. A run never selects issues for another list. It is set while rendering, when the results or the
+    // filter changed.
+    const [seen, setSeen] = useState({ results, filterKey });
+    if (seen.results !== results || seen.filterKey !== filterKey) {
+        setSeen({ results, filterKey });
+        if (results?.missed && results.filterKey === filterKey) setSelected(new Set(results.missed));
+    }
 
     // Follows the page's GitHub run until no issue is pending, and reloads the list as issues finish.
     const runId = pageRun?.id ?? restoredId;
@@ -189,10 +212,10 @@ export function IssueListView() {
         onProgress: (answer) => {
             const mine = shown.current?.runId === answer.id ? shown.current : null;
             const named = mine ? nameResults(mine, answer) : null;
-            if (named) showResults(named);
+            if (mine && named) showResults(named, mine.filterKey);
             if (answer.finished >= answer.total) {
                 endRun();
-                if (named) keepMissed(named);
+                if (mine && named) keepMissed(named, mine.filterKey);
             } else {
                 const back = restored.current?.runId === answer.id ? restored.current : null;
                 setPageRun((current) =>
@@ -293,7 +316,11 @@ export function IssueListView() {
         const leaveOut = (r: IssueRow) => action.kind === 'move' && r.state === 'Closed' && target?.role !== 'Done';
         const send = chosen.filter((r) => !leaveOut(r)).map((r) => r.id);
 
-        const mine: ShownRun = { runId: null, rows: chosen.map((r) => ({ id: r.id, name: rowName(r), leftOut: leaveOut(r) })) };
+        const mine: ShownRun = {
+            runId: null,
+            filterKey,
+            rows: chosen.map((r) => ({ id: r.id, name: rowName(r), leftOut: leaveOut(r) })),
+        };
         shown.current = mine;
         // A run kept from an earlier visit gives way to the new one.
         restored.current = null;
@@ -305,13 +332,13 @@ export function IssueListView() {
         const answer = send.length > 0 ? await runBulk(send, action) : null;
         mine.runId = answer?.id ?? null;
         const named = nameResults(mine, answer);
-        showResults(named);
+        showResults(named, filterKey);
 
         // A GitHub action runs in the background. The page follows it, and the sidebar learns of it at once.
         if (answer?.id != null) {
             refreshRunner();
             const label = action.kind === 'addLabel' || action.kind === 'removeLabel' ? action.label : null;
-            storeBulkRun({ runId: answer.id, action: action.kind, label, total: answer.total, rows: mine.rows });
+            storeBulkRun({ runId: answer.id, filterKey, action: action.kind, label, total: answer.total, rows: mine.rows });
             if (answer.finished < answer.total) {
                 setPageRun({ id: answer.id, action: action.kind, label, total: answer.total, finished: answer.finished });
                 setRunning(false);
@@ -320,7 +347,7 @@ export function IssueListView() {
         }
 
         if (answer?.id == null) storeBulkRun(null);
-        keepMissed(named);
+        keepMissed(named, filterKey);
         if (action.kind === 'triage') refreshUntriaged();
         await load(query);
         setRunning(false);
@@ -410,7 +437,7 @@ export function IssueListView() {
                     onRun={(action) => void run(action)}
                 />
 
-                {results && <BulkResults results={results} onDismiss={dismissResults} />}
+                {results?.filterKey === filterKey && <BulkResults results={results.named} onDismiss={dismissResults} />}
                 {runError && <Alert variant="error">{runError}</Alert>}
                 {loadError && <Alert variant="error">{loadError}</Alert>}
                 {!data && !loadError && <p className="text-sm text-gray-600">Loading...</p>}

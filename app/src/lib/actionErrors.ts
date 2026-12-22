@@ -16,6 +16,9 @@ const messages: Record<string, string> = {
     savedReplyGone: 'The saved reply is gone.',
     interrupted: 'The app restarted before it ran.',
     ruleOff: 'The rule was switched off before it ran.',
+    ruleChanged: 'The rule was changed before it ran.',
+    closeFailed: 'The close did not go through.',
+    ruleBusy: 'The rule is sending a change to GitHub. Try again.',
 };
 
 export const errorCode = (err: unknown): string | undefined => apiErrorCode(err);

@@ -5,8 +5,9 @@ namespace TumoIssues.Api.Features.Rules;
 
 /// <summary>
 /// The built-in rule that closes an issue once all its linked pull requests have closed and at least one merged. A
-/// pull request closed without merging counts as neither. It posts a comment that names the merged pull requests and
-/// then closes the issue, both as the owner. It never reopens an issue.
+/// pull request closed without merging counts as neither. It closes the issue and then posts a comment that names the
+/// merged pull requests, both as the owner. The comment goes only with a close that GitHub took, so an issue never
+/// stays open with it. It never reopens an issue.
 /// </summary>
 public sealed class CloseRule(AppDbContext db, TimeProvider time)
 {
@@ -70,15 +71,15 @@ public sealed class CloseRule(AppDbContext db, TimeProvider time)
             RepoName = repoName,
             Number = issueNumber,
             FiredAt = now,
-            Steps = [commentStep, closeStep],
+            Steps = [closeStep, commentStep],
         };
         db.RuleRuns.Add(run);
         await db.SaveChangesAsync(ct);
 
-        // Saved one by one, so the comment gets the lower ID and the runner posts it before the close.
-        var commentWrite = Write(OwnerWriteKind.Comment, comment, 0);
+        // Saved one by one, so the close gets the lower ID and the runner sends it before the comment.
+        var closeWrite = Write(OwnerWriteKind.Close, null, 0);
         await db.SaveChangesAsync(ct);
-        var closeWrite = Write(OwnerWriteKind.Close, null, 1);
+        var commentWrite = Write(OwnerWriteKind.Comment, comment, 1);
         await db.SaveChangesAsync(ct);
         commentStep.OwnerWriteId = commentWrite.Id;
         closeStep.OwnerWriteId = closeWrite.Id;
@@ -104,7 +105,7 @@ public sealed class CloseRule(AppDbContext db, TimeProvider time)
         }
     }
 
-    /// <summary>The comment the rule posts before it closes the issue, such as "Closed by #12 and #15.".</summary>
+    /// <summary>The comment the rule posts after it closed the issue, such as "Closed by #12 and #15.".</summary>
     public static string CloseComment(IReadOnlyList<int> mergedNumbers)
     {
         ArgumentNullException.ThrowIfNull(mergedNumbers);
