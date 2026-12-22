@@ -162,7 +162,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         localPlan.current = { ...localPlan.current, ...change };
         setColumn(localPlan.current.columnId);
         setPriority(localPlan.current.priority);
-        setPlanError(null);
+        // A shown error stays until this save answers, so nothing below it moves under the pointer.
         const ticket = ++planTicket.current;
         pendingSaves.current++;
         const attempt = async () => {
@@ -187,7 +187,10 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                 }
                 // The server holds this plan now, so a later failure falls back to it.
                 confirmedPlan.current = planOf(saved);
-                if (ticket === planTicket.current) applyPlan(saved);
+                if (ticket === planTicket.current) {
+                    applyPlan(saved);
+                    setPlanError(null);
+                }
                 onChanged?.();
             } catch (err) {
                 if (ticket !== planTicket.current) return;

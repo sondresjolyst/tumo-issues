@@ -293,6 +293,19 @@ describe('InboxView', () => {
             expect(await screen.findByRole('textbox', { name: 'Private note' })).toHaveValue('Check the MQTT reconnect');
         });
 
+        it('the error and Close without saving stay in place while the note saves again', async () => {
+            const user = userEvent.setup();
+            const note = await typeNote(user);
+            await user.click(screen.getByRole('button', { name: 'Close panel' }));
+            await screen.findByText('The server did not answer.');
+            vi.mocked(savePlan).mockReturnValue(new Promise(() => {}));
+            note.focus();
+            await user.tab();
+            expect(savePlan).toHaveBeenCalledTimes(3);
+            expect(screen.getByText('The server did not answer.')).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Close without saving' })).toBeInTheDocument();
+        });
+
         it('a save that ends after the owner changed a filter leaves the new filter alone', async () => {
             const user = userEvent.setup();
             await typeNote(user);
