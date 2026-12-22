@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using TumoIssues.Api.Features.Board;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
@@ -84,6 +85,8 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
                 LastOwnerReplyAt = actor.IsOwner ? issue.CreatedAt : null,
             };
             Apply(stored, issue, actor);
+            if (stored.IsPullRequest)
+                await ReplaceLinksAsync(stored, ct);
             if (!stored.IsPullRequest && stored.State == IssueState.Open)
                 db.PlanItems.Add(await NewPlanItemAsync(stored.Id, ct));
             db.Issues.Add(stored);
@@ -105,11 +108,23 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
                 return;
             var wasOpen = stored.State == IssueState.Open;
             Apply(stored, issue, actor);
+            if (stored.IsPullRequest)
+                await ReplaceLinksAsync(stored, ct);
             if (!stored.IsPullRequest && wasOpen != (stored.State == IssueState.Open))
                 await MovePlanItemAsync(stored, ct);
         }
 
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>Makes the stored links of a pull request equal to what its body closes now.</summary>
+    private async Task ReplaceLinksAsync(Issue pull, CancellationToken ct)
+    {
+        var fullName = await db.Repositories.Where(r => r.Id == pull.RepositoryId).Select(r => r.FullName).SingleAsync(ct);
+        var stored = await db.PullRequestLinks
+            .Where(l => l.RepositoryId == pull.RepositoryId && l.PullRequestNumber == pull.Number)
+            .ToListAsync(ct);
+        PullRequestLinks.Replace(db, stored, pull.RepositoryId, fullName, pull.Number, pull.Body);
     }
 
     /// <summary>

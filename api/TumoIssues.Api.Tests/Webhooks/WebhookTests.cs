@@ -528,6 +528,53 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.Equal(pull.Id, (await QueryAsync(db => db.Comments.SingleAsync(Ct))).IssueId);
     }
 
+    /// <summary>The issues pull request 43 closes, as text, so a test can compare them after an await.</summary>
+    private async Task<string> LinkedIssueNumbersAsync() =>
+        string.Join(",", await QueryAsync(db => db.PullRequestLinks.Where(l => l.PullRequestNumber == 43).OrderBy(l => l.IssueNumber).Select(l => l.IssueNumber).ToListAsync(Ct)));
+
+    private Task<HttpResponseMessage> PostPullRequestAsync(string action, string body, string updatedAt) =>
+        PostAsync("pull_request-opened.json", p =>
+        {
+            p["action"] = action;
+            p["pull_request"]!["body"] = body;
+            p["pull_request"]!["updated_at"] = updatedAt;
+        });
+
+    [Fact]
+    public async Task Pull_request_edit_replaces_its_links()
+    {
+        await PostPullRequestAsync("opened", "Fixes #1 and fixes #2", "2026-12-20T09:30:00Z");
+        Assert.Equal("1,2", await LinkedIssueNumbersAsync());
+
+        await PostPullRequestAsync("edited", "Fixes #2", "2026-12-20T10:00:00Z");
+
+        Assert.Equal("2", await LinkedIssueNumbersAsync());
+    }
+
+    [Fact]
+    public async Task Older_pull_request_update_keeps_newer_links()
+    {
+        await PostPullRequestAsync("opened", "Fixes #1", "2026-12-20T09:30:00Z");
+        await PostPullRequestAsync("edited", "Fixes #2", "2026-12-20T10:00:00Z");
+
+        await PostPullRequestAsync("edited", "Fixes #3", "2026-12-20T09:45:00Z");
+
+        Assert.Equal("2", await LinkedIssueNumbersAsync());
+    }
+
+    [Fact]
+    public async Task Start_builds_links_for_pull_requests_stored_without_them()
+    {
+        await PostPullRequestAsync("opened", "Fixes #1", "2026-12-20T09:30:00Z");
+        // As stored before links existed.
+        await QueryAsync(db => db.PullRequestLinks.ExecuteDeleteAsync(Ct));
+
+        await using var restarted = factory.StartAgain();
+        restarted.CreateClient().Dispose();
+
+        Assert.Equal("1", await LinkedIssueNumbersAsync());
+    }
+
     /// <summary>
     /// Stores pull request 43 from another connection right before the comment delivery inserts it, as a
     /// <c>pull_request</c> delivery handled at the same moment would. Both have missed the other's row by then.

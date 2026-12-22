@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261221224605_Rules";
+    public override string LastMigrationId => "20261222082206_PullRequestLinks";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -502,6 +502,24 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("PlanItems");
             });
 
+        modelBuilder.Entity("TumoIssues.Api.Models.PullRequestLink", b =>
+            {
+                b.Property<long>("RepositoryId")
+                    .HasColumnType("bigint");
+
+                b.Property<int>("PullRequestNumber")
+                    .HasColumnType("integer");
+
+                b.Property<int>("IssueNumber")
+                    .HasColumnType("integer");
+
+                b.HasKey("RepositoryId", "PullRequestNumber", "IssueNumber");
+
+                b.HasIndex("RepositoryId", "IssueNumber");
+
+                b.ToTable("PullRequestLinks");
+            });
+
         modelBuilder.Entity("TumoIssues.Api.Models.Repository", b =>
             {
                 b.Property<long>("Id")
@@ -939,6 +957,15 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .WithMany()
                     .HasForeignKey("PreviousColumnId")
                     .OnDelete(DeleteBehavior.Restrict);
+            });
+
+        modelBuilder.Entity("TumoIssues.Api.Models.PullRequestLink", b =>
+            {
+                b.HasOne("TumoIssues.Api.Models.Repository", null)
+                    .WithMany()
+                    .HasForeignKey("RepositoryId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
             });
 
         modelBuilder.Entity("TumoIssues.Api.Models.RuleRun", b =>

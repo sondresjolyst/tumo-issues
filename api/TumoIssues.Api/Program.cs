@@ -9,6 +9,7 @@ using SjolystInnovation.AppKit.Auth;
 using SjolystInnovation.AppKit.GitHub;
 using SjolystInnovation.AppKit.Hosting;
 using TumoIssues.Api.Features.Board;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.Features.Webhooks;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
@@ -81,6 +82,8 @@ var app = builder.Build();
 owner = app.Services.GetRequiredService<IOptionsMonitor<OwnerOptions>>();
 
 await app.Services.MigrateAppKitDatabaseAsync<AppDbContext>(app.Configuration);
+await using (var scope = app.Services.CreateAsyncScope())
+    await PullRequestLinks.RebuildAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), CancellationToken.None);
 
 app.UseAppKitForwardedHeaders();
 app.UseExceptionHandler();
