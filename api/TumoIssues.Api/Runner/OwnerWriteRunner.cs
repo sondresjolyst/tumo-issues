@@ -31,6 +31,17 @@ public sealed partial class OwnerWriteRunner(
     /// <summary>How long a rule or agent write waits after GitHub was unavailable and named no time.</summary>
     public static readonly TimeSpan RetryWait = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// The advisory lock family of a rule's sends, keyed by the rule ID. A rule write holds it for share from its
+    /// check that the rule is on through its send and stored answer. A switch, edit or delete of the rule takes it
+    /// alone, so it waits for a send in progress. It comes before the rule's row, the column lock (7_301_001), the
+    /// close rule lock (7_302_001) and the agent comment lock (7_303_001).
+    /// </summary>
+    public const int RuleLockNamespace = 7_304_001;
+
+    /// <summary>How long a switch, edit or delete of a rule waits for its send in progress: one GitHub request and its stored answer.</summary>
+    public static readonly TimeSpan RuleLockWait = GitHubAppServiceCollectionExtensions.RequestTimeout * 2;
+
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly SemaphoreSlim _sending = new(1, 1);
 
@@ -257,6 +268,34 @@ public sealed partial class OwnerWriteRunner(
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<AppDbContext>();
 
+        // The lock lives on the session, so the connection stays open until it is let go.
+        var ruleId = await db.OwnerWrites
+            .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Queued && w.Origin == OwnerWriteOrigin.Rule)
+            .Join(db.RuleRuns, w => w.RuleRunId, r => (long?)r.Id, (w, r) => (long?)r.RuleId)
+            .FirstOrDefaultAsync(ct);
+        if (ruleId is null)
+            return await RunRowLockedAsync(services, db, id, ct);
+        await db.Database.OpenConnectionAsync(ct);
+        try
+        {
+            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_lock_shared({RuleLockNamespace}, {(int)ruleId.Value})", ct);
+            try
+            {
+                return await RunRowLockedAsync(services, db, id, ct);
+            }
+            finally
+            {
+                await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_unlock_shared({RuleLockNamespace}, {(int)ruleId.Value})", CancellationToken.None);
+            }
+        }
+        finally
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+    }
+
+    private async Task<RunOutcome> RunRowLockedAsync(IServiceProvider services, AppDbContext db, long id, CancellationToken ct)
+    {
         // A rule switched off or deleted ends its writes, but a write queued by a rule transaction that began before
         // the switch, or a close rule comment put back behind its close while the switch ran, can still be queued. It ends here
         // before the claim, so nothing of a rule that is off reaches GitHub.

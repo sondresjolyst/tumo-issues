@@ -349,6 +349,41 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     }
 
     [Fact]
+    public async Task Rule_switch_off_waits_for_a_write_being_sent()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        var rule = await AddRuleAsync("triage", "customer");
+        var run = new RuleRun { RuleId = rule.Id, EventKey = "a", IssueId = issue.Id, RepoName = Repo.Name, Number = 1, FiredAt = T0 };
+        await _seed.SaveAsync(db => db.RuleRuns.Add(run));
+        var write = Write(OwnerWriteKind.AddLabel, issue.Id, "customer");
+        write.Origin = OwnerWriteOrigin.Rule;
+        write.RuleRunId = run.Id;
+        await QueueAsync(write);
+        using var sending = new SemaphoreSlim(0);
+        using var release = new ManualResetEventSlim();
+        factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/labels", _ =>
+        {
+            sending.Release();
+            release.Wait(TimeSpan.FromSeconds(30), Ct);
+            return FakeGitHub.Json(new[] { new GhLabel("customer", "ededed") });
+        });
+        using var client = await factory.SignedInClientAsync();
+
+        var drain = Task.Run(() => factory.DrainAsync(), Ct);
+        Assert.True(await sending.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        var off = client.PutAsJsonAsync($"/api/rules/{rule.Id}/enabled", new RuleEnabledRequest(false), Ct);
+        await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+        var offWhileSending = off.IsCompleted;
+        release.Set();
+
+        Assert.Equal(HttpStatusCode.NoContent, (await off).StatusCode);
+        await drain;
+        Assert.False(offWhileSending);
+        Assert.Equal(OwnerWriteStatus.Done, Assert.Single(await WritesAsync()).Status);
+    }
+
+    [Fact]
     public async Task Rule_write_stored_answer_fires_no_rules()
     {
         var issue = SeedIssue(1);

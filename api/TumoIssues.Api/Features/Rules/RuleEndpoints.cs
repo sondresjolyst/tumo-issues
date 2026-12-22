@@ -1,10 +1,12 @@
 using System.Text.Json;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using TumoIssues.Api.Features.Board;
 using TumoIssues.Api.Features.Issues;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
 
 namespace TumoIssues.Api.Features.Rules;
 
@@ -68,6 +70,9 @@ public sealed class RuleEndpoints : IEndpoint
 
     /// <summary>The code of a write that did not run because its rule was switched off or deleted.</summary>
     public const string RuleOff = "ruleOff";
+
+    /// <summary>The code of a rule change refused because the rule's GitHub write was still being sent.</summary>
+    public const string RuleBusy = "ruleBusy";
 
     /// <summary>The code of a write that did not run because its rule was changed after it was queued.</summary>
     public const string RuleChanged = "ruleChanged";
@@ -231,7 +236,8 @@ public sealed class RuleEndpoints : IEndpoint
         long id, RuleRequest request, IValidator<RuleRequest> validator, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        await LockRuleAsync(db, id, ct);
+        if (!await LockRuleAsync(db, id, ct))
+            return Conflict(RuleBusy);
         await ColumnEndpoints.LockAsync(db, ct);
         var rule = await db.Rules.SingleOrDefaultAsync(r => r.Id == id, ct);
         if (rule is null)
@@ -270,6 +276,8 @@ public sealed class RuleEndpoints : IEndpoint
     {
         var now = clock.GetUtcNow();
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        if (!await LockRuleAsync(db, id, ct))
+            return Conflict(RuleBusy);
         var changed = await db.Rules.Where(r => r.Id == id).ExecuteUpdateAsync(
             s => s.SetProperty(r => r.Enabled, request.Enabled).SetProperty(r => r.UpdatedAt, now), ct);
         if (changed == 0)
@@ -283,7 +291,8 @@ public sealed class RuleEndpoints : IEndpoint
     private static async Task<IResult> DeleteAsync(long id, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        await LockRuleAsync(db, id, ct);
+        if (!await LockRuleAsync(db, id, ct))
+            return Conflict(RuleBusy);
         var rule = await db.Rules.AsNoTracking().Where(r => r.Id == id).Select(r => new { r.IsBuiltIn }).SingleOrDefaultAsync(ct);
         if (rule is null)
             return Results.NotFound();
@@ -297,11 +306,26 @@ public sealed class RuleEndpoints : IEndpoint
     }
 
     /// <summary>
-    /// Locks the rule's row for the rest of the transaction. A rule run holds it for share until it commits, so the
-    /// writes it queued are there for <see cref="StopWritesAsync"/>. It comes before the column lock, as in a run.
+    /// Locks the rule for the rest of the transaction, first its sends and then its row. A write being sent holds
+    /// the send lock, and a rule run holds the row for share until it commits, so the writes they make are done or
+    /// there for <see cref="StopWritesAsync"/>. Both come before the column lock, as in a run. False when a send
+    /// held the rule longer than <see cref="OwnerWriteRunner.RuleLockWait"/>.
     /// </summary>
-    private static Task<int> LockRuleAsync(AppDbContext db, long id, CancellationToken ct) =>
-        db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Rules\" WHERE \"Id\" = {id} FOR UPDATE", ct);
+    private static async Task<bool> LockRuleAsync(AppDbContext db, long id, CancellationToken ct)
+    {
+        var wait = ((long)OwnerWriteRunner.RuleLockWait.TotalMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        await db.Database.ExecuteSqlAsync($"SELECT set_config('lock_timeout', {wait}, true)", ct);
+        try
+        {
+            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({OwnerWriteRunner.RuleLockNamespace}, {(int)id})", ct);
+            await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Rules\" WHERE \"Id\" = {id} FOR UPDATE", ct);
+            return true;
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// Ends the GitHub writes of the rule that have not run yet, such as those waiting for the owner's next sign-in,
