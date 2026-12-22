@@ -36,6 +36,9 @@ public interface IGitHubAppClient
     IAsyncEnumerable<GhComment> ListIssueCommentsSinceAsync(string fullName, DateTimeOffset? since, CancellationToken ct);
 
     Task<IReadOnlyList<GhLabel>> ListLabelsAsync(string fullName, CancellationToken ct);
+
+    /// <summary>One issue or pull request by its number, or null when GitHub has it no more (404 or 410).</summary>
+    Task<GhIssue?> GetIssueAsync(string fullName, int number, CancellationToken ct);
 }
 
 /// <summary>GitHub could not answer now. The message never holds a response body or a token.</summary>
@@ -112,6 +115,25 @@ public sealed partial class GitHubAppClient : IGitHubAppClient, IDisposable
         await foreach (var page in PagesAsync<List<GhLabel>>($"repos/{fullName}/labels?per_page=100", fullName, ct))
             labels.AddRange(page);
         return labels;
+    }
+
+    public async Task<GhIssue?> GetIssueAsync(string fullName, int number, CancellationToken ct)
+    {
+        var bearer = await GetInstallationTokenAsync(ct);
+        try
+        {
+            using var response = await SendAsync(
+                new HttpRequestMessage(HttpMethod.Get, new Uri($"repos/{fullName}/issues/{number}", UriKind.Relative)), bearer, ct);
+            return await ReadAsync<GhIssue>(response, ct);
+        }
+        catch (StatusFailure failure) when (failure.Status is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+        {
+            return null;
+        }
+        catch (StatusFailure failure)
+        {
+            throw await TranslateAsync(failure.Status, fullName, installation: true, ct);
+        }
     }
 
     private static string SinceQuery(DateTimeOffset? since) =>

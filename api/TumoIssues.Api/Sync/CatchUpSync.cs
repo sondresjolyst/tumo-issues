@@ -26,6 +26,12 @@ public sealed partial class CatchUpSync(
     /// <summary>How long a webhook delivery ID is kept. GitHub redelivers within hours, so a week is plenty.</summary>
     public static readonly TimeSpan DeliveryRetention = TimeSpan.FromDays(7);
 
+    /// <summary>
+    /// How long an open pull request that links an open issue stays without an update before the sync looks it up.
+    /// A pull request deleted on GitHub sends no webhook and drops out of the listings, so only a lookup finds it gone.
+    /// </summary>
+    public static readonly TimeSpan QuietPullRequest = TimeSpan.FromDays(1);
+
     /// <summary>How long rule runs, bulk runs and finished background writes are kept.</summary>
     public static readonly TimeSpan RunRetention = TimeSpan.FromDays(90);
 
@@ -200,6 +206,24 @@ public sealed partial class CatchUpSync(
                     continue;
                 }
                 await StoreAsync(() => writer.UpsertCommentAsync(comment, issueId.Value, IsNew(comment.CreatedAt), ct));
+            }
+
+            // A quiet open pull request that GitHub no longer has is removed, so it no longer holds back the close rule.
+            var quietSince = start - QuietPullRequest;
+            var openIssues = db.Issues.Where(i => i.RepositoryId == repository.Id && !i.IsPullRequest && i.State == IssueState.Open);
+            var quiet = await db.Issues
+                .Where(p => p.RepositoryId == repository.Id && p.IsPullRequest && p.State == IssueState.Open && p.UpdatedAt < quietSince
+                    && db.PullRequestLinks.Any(l => l.RepositoryId == p.RepositoryId && l.PullRequestNumber == p.Number
+                        && openIssues.Any(i => i.Number == l.IssueNumber)))
+                .OrderBy(p => p.Number)
+                .Select(p => new { p.Id, p.Number })
+                .ToListAsync(ct);
+            foreach (var pull in quiet)
+            {
+                if (await gitHub.GetIssueAsync(repository.FullName, pull.Number, ct) is { } found)
+                    await StoreAsync(() => writer.UpsertIssueAsync(found, repository.Id, isNew: false, ct));
+                else
+                    await StoreAsync(() => writer.RemoveIssueAsync(pull.Id, ct));
             }
         }
         catch (GitHubUnavailableException ex) when (ex.RetryAfter is null)

@@ -181,26 +181,33 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
     }
 
     [Fact]
-    public async Task Deleted_pr_no_longer_counts_as_linked()
+    public async Task Linked_pr_gone_from_github_no_longer_blocks_the_close()
     {
         await IssueAsync();
         await PullAsync(10, "Fixes #1", PullState.Open, 9);
         await PullAsync(11, "Fixes #1", PullState.Open, 9);
-        await QueryAsync(db => db.Issues.Where(i => i.RepositoryId == RepoA && i.Number == 10)
-            .ExecuteUpdateAsync(s => s.SetProperty(i => i.DeletedAt, ClosedAt), Ct));
-
         await PullAsync(11, "Fixes #1", PullState.Merged, 10);
+        Assert.Empty(await WritesAsync());
+
+        // A day later the catch-up sync finds that pull request 10, open and quiet since, is gone from GitHub.
+        factory.GitHub.Repos.Add(GargeApp);
+        var lastSync = new DateTimeOffset(2026, 12, 22, 11, 0, 0, TimeSpan.Zero);
+        await QueryAsync(async db =>
+        {
+            if (await db.SyncStates.FindAsync([RepoA], Ct) is not { } state)
+                db.SyncStates.Add(state = new SyncState { RepositoryId = RepoA });
+            state.LastSyncedAt = lastSync;
+            state.FirstSyncedAt = lastSync;
+            return await db.SaveChangesAsync(Ct);
+        });
+        factory.Clock.Now = lastSync.AddHours(1);
+        factory.GitHub.Map(HttpMethod.Get, "/repos/owner/garge-app/issues/10", _ => FakeGitHub.Json(new { message = "Not Found" }, HttpStatusCode.NotFound));
+
+        await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
 
         var run = Assert.Single(await RunsAsync());
         AssertQueuedClose(await WritesAsync(), run, "Closed by #11.");
-        Assert.Equal([11], await QueryAsync(db => LinkedPullRequests.For(db).Where(p => p.IssueId == IssueId).Select(p => p.Number).ToListAsync(Ct)));
-
-        // The start drops the links the deleted pull request still has.
-        await QueryAsync(async db =>
-        {
-            await PullRequestLinks.RebuildAsync(db, Ct);
-            return 0;
-        });
+        Assert.False(await QueryAsync(db => db.Issues.AnyAsync(i => i.RepositoryId == RepoA && i.Number == 10, Ct)));
         Assert.Equal([11], await QueryAsync(db => db.PullRequestLinks.Select(l => l.PullRequestNumber).ToListAsync(Ct)));
     }
 

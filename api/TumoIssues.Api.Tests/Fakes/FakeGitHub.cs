@@ -52,6 +52,14 @@ public sealed partial class FakeGitHub : HttpMessageHandler
         });
         MapDefault(HttpMethod.Get, "/installation/repositories", r => Page(r, Repos, items => new { total_count = items.Count, repositories = items }));
         MapDefault(HttpMethod.Get, "/repos/{owner}/{repo}/issues", r => Served(r, Page(r, SinceFilter(ForRepo(Issues, r), r, i => i.UpdatedAt), items => items)));
+        // Before the comment listing, which is added later and so wins over this route for "comments".
+        MapDefault(HttpMethod.Get, "/repos/{owner}/{repo}/issues/{number}", r =>
+        {
+            var number = int.Parse(r.Path.Split('/', StringSplitOptions.RemoveEmptyEntries)[4], System.Globalization.CultureInfo.InvariantCulture);
+            var issues = ForRepo(Issues, r);
+            lock (issues)
+                return issues.FirstOrDefault(i => i.Number == number) is { } issue ? Json(issue) : Json(new { message = "Not Found" }, HttpStatusCode.NotFound);
+        });
         MapDefault(HttpMethod.Get, "/repos/{owner}/{repo}/issues/comments", r => Served(r, Page(r, SinceFilter(ForRepo(Comments, r), r, c => c.UpdatedAt), items => items)));
         MapDefault(HttpMethod.Get, "/repos/{owner}/{repo}/labels", r => Page(r, ForRepo(Labels, r), items => items));
         MapDefault(HttpMethod.Post, "/repos/{owner}/{repo}/issues/{number}/labels", r => ChangeLabels(r, (labels, name) =>

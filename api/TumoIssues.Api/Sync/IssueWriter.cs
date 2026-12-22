@@ -273,9 +273,25 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
         await db.SaveChangesAsync(ct);
     }
 
-    /// <summary>Deletes an issue that was deleted or transferred on GitHub, with its comments, inbox entries and plan item.</summary>
-    public async Task RemoveIssueAsync(long issueId, CancellationToken ct) =>
+    /// <summary>
+    /// Deletes an issue or pull request that is gone from GitHub, with its comments, inbox entries and plan item. A
+    /// pull request's links go with it, and the issues it linked are reported, so the close rule looks at them again.
+    /// </summary>
+    public async Task RemoveIssueAsync(long issueId, CancellationToken ct)
+    {
+        var pull = await db.Issues.Where(i => i.Id == issueId && i.IsPullRequest)
+            .Select(i => new { i.RepositoryId, i.Number })
+            .SingleOrDefaultAsync(ct);
+        if (pull is not null)
+        {
+            var links = db.PullRequestLinks.Where(l => l.RepositoryId == pull.RepositoryId && l.PullRequestNumber == pull.Number);
+            var linked = await links.Select(l => l.IssueNumber).Order().ToListAsync(ct);
+            await links.ExecuteDeleteAsync(ct);
+            if (linked.Count > 0)
+                events.LinksChanged(pull.RepositoryId, linked);
+        }
         await db.Issues.Where(i => i.Id == issueId).ExecuteDeleteAsync(ct);
+    }
 
     private static void Apply(Issue stored, GhIssue issue, Actor actor)
     {

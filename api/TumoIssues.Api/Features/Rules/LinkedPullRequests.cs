@@ -20,8 +20,7 @@ public sealed record LinkedPullRequestRow
 public static class LinkedPullRequests
 {
     /// <summary>
-    /// The stored pull requests linked to each stored issue. A link to a pull request that is not stored or is deleted
-    /// gives no row.
+    /// The stored pull requests linked to each stored issue. A link to a pull request that is not stored yet gives no row.
     /// </summary>
     public static IQueryable<LinkedPullRequestRow> For(AppDbContext db)
     {
@@ -30,7 +29,7 @@ public static class LinkedPullRequests
             from l in db.PullRequestLinks
             join i in db.Issues on new { l.RepositoryId, Number = l.IssueNumber } equals new { i.RepositoryId, i.Number }
             join p in db.Issues on new { l.RepositoryId, Number = l.PullRequestNumber } equals new { p.RepositoryId, p.Number }
-            where !i.IsPullRequest && p.IsPullRequest && p.DeletedAt == null
+            where !i.IsPullRequest && p.IsPullRequest
             select new LinkedPullRequestRow
             {
                 IssueId = i.Id,
