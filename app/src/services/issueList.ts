@@ -45,6 +45,12 @@ export async function runBulk(issueIds: number[], action: BulkAction): Promise<B
     }
 }
 
-/** The progress and results so far of a bulk run. */
-export const getBulkRun = (id: number): Promise<BulkRun> =>
-    request(() => api.get<BulkRun>(`/bulk-runs/${id}`), 'Could not load the progress.');
+/** The progress and results so far of a bulk run, or null when the run is gone. */
+export const getBulkRun = (id: number): Promise<BulkRun | null> =>
+    request(
+        () =>
+            api
+                .get<BulkRun | null>(`/bulk-runs/${id}`, { validateStatus: (status) => (status >= 200 && status < 300) || status === 404 })
+                .then((response) => ({ data: response.status === 404 ? null : response.data })),
+        'Could not load the progress.',
+    );

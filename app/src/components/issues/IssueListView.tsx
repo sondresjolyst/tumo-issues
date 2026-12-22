@@ -10,12 +10,13 @@ import { GITHUB_SIGN_IN_NEEDED } from '@/lib/actionErrors';
 import { formatBulkProgress } from '@/lib/bulkProgress';
 import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { toggleIds } from '@/lib/selection';
+import { useBulkRunFollow } from '@/lib/useBulkRunFollow';
 import { useEscapeClose } from '@/lib/useEscapeClose';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { issueFiltersToParams, parseIssueFilters, type IssueFilters } from '@/lib/issueFilters';
 import { signInHref } from '@/lib/returnTo';
 import { getColumns } from '@/services/board';
-import { getBulkRun, listIssues, runBulk, type BulkAction, type IssueListQuery } from '@/services/issueList';
+import { listIssues, runBulk, type BulkAction, type IssueListQuery } from '@/services/issueList';
 import { getLabels } from '@/services/labels';
 import { getRepoLabels, getRepos } from '@/services/repos';
 import { useRunnerStatus } from '@/services/runnerStatus';
@@ -26,7 +27,6 @@ import { BulkResults, CLOSED_OUTSIDE_DONE, isDone, type NamedBulkResult } from '
 import { IssueTable, rowName } from './IssueTable';
 
 const POLL_MS = 30_000;
-const RUN_POLL_MS = 1_000;
 
 /** The issues an action was asked for, in the order chosen, with the run that answers for them once it is known. */
 interface ShownRun {
@@ -116,6 +116,7 @@ export function IssueListView() {
     const [running, setRunning] = useState(false);
     const [results, setResults] = useState<NamedBulkResult[] | null>(null);
     const [pageRun, setPageRun] = useState<PageRun | null>(null);
+    const [runError, setRunError] = useState<string | null>(null);
     const [githubSignInNeeded, setGithubSignInNeeded] = useState(false);
 
     // A page past the end, as after a bulk run that emptied the last page, moves to the new last page and loads it.
@@ -167,37 +168,32 @@ export function IssueListView() {
         [],
     );
 
-    // Follows the page's GitHub run every second until no issue is pending, and reloads the list as issues finish.
+    // Follows the page's GitHub run until no issue is pending, and reloads the list as issues finish.
     const runId = pageRun?.id ?? null;
-    const seenFinished = useRef(0);
-    const following = useRef(false);
-    const followRun = useCallback(async () => {
-        if (runId === null || following.current) return;
-        following.current = true;
-        try {
-            const answer = await getBulkRun(runId);
-            if (answer.finished === seenFinished.current) return;
-            seenFinished.current = answer.finished;
-            const mine = shown.current?.runId === runId ? shown.current : null;
+    const endRun = () => {
+        setPageRun(null);
+        // The sidebar drops the run now instead of at its next poll.
+        refreshRunner();
+    };
+    useBulkRunFollow(runId, {
+        onProgress: (answer) => {
+            const mine = shown.current?.runId === answer.id ? shown.current : null;
             const named = mine ? nameResults(mine, answer) : null;
             if (named) showResults(named);
             if (answer.finished >= answer.total) {
-                setPageRun(null);
-                // The sidebar drops the finished run now instead of at its next poll.
-                refreshRunner();
+                endRun();
                 if (named) keepMissed(named);
             } else {
-                setPageRun((current) => (current?.id === runId ? { ...current, finished: answer.finished } : current));
+                setPageRun((current) => (current?.id === answer.id ? { ...current, finished: answer.finished } : current));
             }
-            await load(latestQuery.current);
-        } catch {
-            // The next poll tries again. The sidebar keeps showing the run.
-        } finally {
-            following.current = false;
-        }
-    }, [runId, load, showResults, keepMissed, refreshRunner]);
-    const pollRun = useCallback(() => void followRun(), [followRun]);
-    useVisiblePolling(pollRun, RUN_POLL_MS, runId !== null);
+            void load(latestQuery.current);
+        },
+        onLost: (error) => {
+            endRun();
+            setRunError(error ? 'Could not load the progress of the bulk action.' : 'The bulk action is gone, so its progress no longer shows here.');
+            void load(latestQuery.current);
+        },
+    });
 
     useEffect(() => {
         let active = true;
@@ -284,6 +280,7 @@ export function IssueListView() {
 
         setRunning(true);
         setResults(null);
+        setRunError(null);
         const answer = send.length > 0 ? await runBulk(send, action) : null;
         mine.runId = answer?.id ?? null;
         const named = nameResults(mine, answer);
@@ -293,7 +290,6 @@ export function IssueListView() {
         if (answer?.id != null) {
             refreshRunner();
             if (answer.finished < answer.total) {
-                seenFinished.current = answer.finished;
                 const label = action.kind === 'addLabel' || action.kind === 'removeLabel' ? action.label : null;
                 setPageRun({ id: answer.id, action: action.kind, label, total: answer.total, finished: answer.finished });
                 setRunning(false);
@@ -391,6 +387,7 @@ export function IssueListView() {
                 />
 
                 {results && <BulkResults results={results} onDismiss={dismissResults} />}
+                {runError && <Alert variant="error">{runError}</Alert>}
                 {loadError && <Alert variant="error">{loadError}</Alert>}
                 {!data && !loadError && <p className="text-sm text-gray-600">Loading...</p>}
                 {data && data.page === pageNo && rows.length === 0 && (

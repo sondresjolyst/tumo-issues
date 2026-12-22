@@ -101,14 +101,14 @@ describe('IssueListView', () => {
 
         expect(runBulk).toHaveBeenCalledWith(ids(1, 44), { kind: 'close' });
         expect(refreshRunner).toHaveBeenCalled();
-        expect(await screen.findByText(/Closing: 12 of 44/)).toBeInTheDocument();
+        expect(await screen.findByTitle('Closing: 12 of 44')).toBeInTheDocument();
         await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(2));
         expect(screen.queryByText(/Done for/)).toBeNull();
 
         await nextPoll();
         await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Done for 44 of 44 issues.'));
         await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(3));
-        expect(screen.queryByText(/Closing:/)).toBeNull();
+        expect(screen.queryByTitle(/Closing/)).toBeNull();
 
         await nextPoll();
         expect(getBulkRun).toHaveBeenCalledTimes(2);
@@ -129,7 +129,7 @@ describe('IssueListView', () => {
         const midRun = await screen.findByRole('alert');
         expect(within(midRun).getByRole('listitem')).toHaveTextContent('garge-app #202: GitHub does not allow this for your account.');
         expect(midRun).not.toHaveTextContent('Done for');
-        expect(screen.getByText(/Closing: 2 of 3/)).toBeInTheDocument();
+        expect(screen.getByTitle('Closing: 2 of 3')).toBeInTheDocument();
 
         await nextPoll();
         await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Done for 2 of 3 issues.'));
@@ -175,6 +175,22 @@ describe('IssueListView', () => {
         expect(await screen.findByRole('alert')).toHaveTextContent('Done for 3 of 3 issues.');
         await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(2));
         expect(getBulkRun).not.toHaveBeenCalled();
+    });
+
+    it('a run that is gone ends with a message and frees the GitHub actions', async () => {
+        vi.mocked(runBulk).mockResolvedValue(bulkRun(9, [item(1, 'Pending'), item(2, 'Pending'), item(3, 'Pending')]));
+        vi.mocked(getBulkRun).mockResolvedValue(null);
+        const user = userEvent.setup();
+        render(<IssueListView />);
+        await screen.findByText('Issue 1');
+
+        await user.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+        await user.click(screen.getByRole('button', { name: 'Close' }));
+
+        expect(await screen.findByText('The bulk action is gone, so its progress no longer shows here.')).toBeInTheDocument();
+        expect(screen.queryByTitle(/Closing/)).toBeNull();
+        expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled();
+        expect(refreshRunner).toHaveBeenCalledTimes(2);
     });
 
     it('moves only the open issues unless the target is the Done column', async () => {

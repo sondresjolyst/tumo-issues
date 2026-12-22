@@ -44,8 +44,11 @@ describe('BulkBar', () => {
     });
 
     it('keeps the GitHub actions disabled while a bulk action runs', () => {
-        render(<BulkBar {...base} selected={2} progress="Closing: 12 of 44" />);
-        expect(screen.getByText(/Closing: 12 of 44/)).toBeInTheDocument();
+        const progress = 'Adding label needs-reproduction: 12 of 44';
+        render(<BulkBar {...base} selected={2} progress={progress} />);
+        // Only the label part may shorten on a narrow screen. The count stays its own piece.
+        expect(screen.getByText(': 12 of 44')).toBeInTheDocument();
+        expect(screen.getByTitle(progress)).toHaveTextContent('2 selected · Adding label needs-reproduction: 12 of 44');
         for (const name of GITHUB_ACTIONS) {
             const button = screen.getByRole('button', { name });
             expect(button).toBeDisabled();
