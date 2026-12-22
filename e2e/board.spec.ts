@@ -14,6 +14,18 @@ const card = (scope: Page | Locator, title: string) => scope.getByRole('button',
 const order = (scope: Locator) => scope.locator('[data-issue-id]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.issueId));
 const savedMove = (page: Page) => page.waitForResponse((r) => r.url().includes('/api/board/cards/') && r.request().method() === 'PUT' && r.ok());
 
+/**
+ * Moves the held pointer a pixel and back until the board shows the drop spot. A pointer drag joins a lane only once
+ * the board has rendered the move, which a slow machine does after the last stepped move.
+ */
+async function holdUntil(page: Page, at: { x: number; y: number }, ready: () => Promise<unknown>) {
+    await expect(async () => {
+        await page.mouse.move(at.x + 1, at.y);
+        await page.mouse.move(at.x, at.y);
+        await ready();
+    }).toPass({ timeout: 10_000 });
+}
+
 /** Picks a card up with Space, moves it one column right and drops it with Space. */
 async function moveRight(page: Page, title: string) {
     const picked = card(lane(page, 'Inbox'), title);
@@ -57,9 +69,11 @@ test('cards move by mouse and keyboard, and filters and the panel work', async (
     const dragged = card(inbox, 'Wrong total on the invoice');
     const from = (await dragged.boundingBox())!;
     const lower = (await next.locator(`[data-issue-id="${bottom}"]`).boundingBox())!;
+    const gap = { x: lower.x + lower.width / 2, y: lower.y + 4 };
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
-    await page.mouse.move(lower.x + lower.width / 2, lower.y + 4, { steps: 10 });
+    await page.mouse.move(gap.x, gap.y, { steps: 10 });
+    await holdUntil(page, gap, () => expect.poll(() => order(next), { timeout: 1000 }).toContain('9202'));
     const saved = savedMove(page);
     await page.mouse.up();
     await saved;
@@ -211,13 +225,14 @@ test('a long lane scrolls inside the window, and the lane row scrolls sideways o
     await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Inbox/ })).toHaveText('Inbox');
 });
 
-/** Drags a card by mouse to a point and waits for the saved move. Returns the PUT body. */
-async function dragTo(page: Page, dragged: Locator, to: { x: number; y: number }) {
+/** Drags a card by mouse to a point, drops it once the board is ready for it there, and waits for the saved move. Returns the PUT body. */
+async function dragTo(page: Page, dragged: Locator, to: { x: number; y: number }, ready: () => Promise<unknown>) {
     await dragged.scrollIntoViewIfNeeded();
     const from = (await dragged.boundingBox())!;
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
     await page.mouse.move(to.x, to.y, { steps: 10 });
+    await holdUntil(page, to, ready);
     const put = page.waitForRequest((r) => r.url().includes('/api/board/cards/') && r.method() === 'PUT');
     const saved = savedMove(page);
     await page.mouse.up();
@@ -245,10 +260,11 @@ test('a folded column stays folded after a reload and takes a dragged card at it
     const before = await order(next);
 
     // Two cards in Doing, the lane after Next.
+    const inDoing = (n: number) => () => expect(doing.locator('[data-issue-id]')).toHaveCount(n, { timeout: 1000 });
     const placeholder = (await doing.getByText('No issues').boundingBox())!;
-    await dragTo(page, card(lane(page, 'Inbox'), 'Write the release notes'), { x: placeholder.x + placeholder.width / 2, y: placeholder.y + placeholder.height / 2 });
+    await dragTo(page, card(lane(page, 'Inbox'), 'Write the release notes'), { x: placeholder.x + placeholder.width / 2, y: placeholder.y + placeholder.height / 2 }, inDoing(1));
     const firstInDoing = (await doing.locator('[data-issue-id]').first().boundingBox())!;
-    await dragTo(page, card(lane(page, 'Inbox'), 'Long lane card 45'), { x: firstInDoing.x + firstInDoing.width / 2, y: firstInDoing.y + firstInDoing.height - 4 });
+    await dragTo(page, card(lane(page, 'Inbox'), 'Long lane card 45'), { x: firstInDoing.x + firstInDoing.width / 2, y: firstInDoing.y + firstInDoing.height - 4 }, inDoing(2));
     const [a, b] = await order(doing);
     expect([a, b].every(Boolean)).toBe(true);
 
@@ -278,7 +294,9 @@ test('a folded column stays folded after a reload and takes a dragged card at it
     // A card dropped anywhere on the strip goes to the top of the folded column.
     const id = await card(lane(page, 'Inbox'), 'Plan the next release').getAttribute('data-issue-id');
     const strip = (await next.boundingBox())!;
-    const body = await dragTo(page, card(lane(page, 'Inbox'), 'Plan the next release'), { x: strip.x + strip.width / 2, y: strip.y + strip.height / 2 });
+    const body = await dragTo(page, card(lane(page, 'Inbox'), 'Plan the next release'), { x: strip.x + strip.width / 2, y: strip.y + strip.height / 2 }, () =>
+        expect(next).toHaveClass(/bg-blue-50/, { timeout: 1000 }),
+    );
     expect(body).toMatchObject({ aboveIssueId: null, belowIssueId: null, top: true });
     await expect(next).toContainText(String(before.length + 1));
     await expect(card(lane(page, 'Inbox'), 'Plan the next release')).toHaveCount(0);
@@ -367,7 +385,14 @@ test.describe('on a touch screen', () => {
         await finger.start(from.x, from.y);
         await page.waitForTimeout(300);
         await expect(held).toHaveAttribute('aria-pressed', 'true');
-        await finger.moveTo(from, { x: to.x, y: to.y + 20 }, 10);
+        const spot = { x: to.x, y: to.y + 20 };
+        await finger.moveTo(from, spot, 10);
+        // A slow machine renders the card in Next after the last move, so the finger stays until it is there.
+        await expect(async () => {
+            await finger.moveTo(spot, { x: spot.x + 1, y: spot.y }, 1);
+            await finger.moveTo({ x: spot.x + 1, y: spot.y }, spot, 1);
+            await expect(lane(page, 'Next').locator(`[data-issue-id="${id}"]`)).toBeAttached({ timeout: 1000 });
+        }).toPass({ timeout: 10_000 });
         const saved = savedMove(page);
         await finger.end();
         await saved;
