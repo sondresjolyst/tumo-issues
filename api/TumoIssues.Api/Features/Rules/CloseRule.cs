@@ -10,6 +10,9 @@ namespace TumoIssues.Api.Features.Rules;
 /// </summary>
 public sealed class CloseRule(AppDbContext db, TimeProvider time)
 {
+    /// <summary>The first key of the per-issue lock, kept apart from other two-key advisory locks.</summary>
+    private const int LockNamespace = 7_302_001;
+
     /// <summary>
     /// Looks at the issue again after its linked pull requests changed. True when it queued GitHub writes. The caller
     /// runs it inside the transaction that stored the change.
@@ -25,6 +28,11 @@ public sealed class CloseRule(AppDbContext db, TimeProvider time)
         if (issue is null || issue.IsPullRequest || issue.State != IssueState.Open || issue.DeletedAt is not null)
             return false;
 
+        // Two linked pull requests merging at once would each see the other still open and neither would close the
+        // issue. The lock makes the later one wait and then see the earlier one's commit. The rule engine takes the
+        // column lock before this one, and nothing takes them the other way round.
+        await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({LockNamespace}, {(int)(issue.Id ^ (issue.Id >> 32))})", ct);
+
         var pulls = await db.PullRequestLinks
             .Where(l => l.RepositoryId == repositoryId && l.IssueNumber == issueNumber)
             .Join(db.Issues.Where(i => i.IsPullRequest),
@@ -39,7 +47,8 @@ public sealed class CloseRule(AppDbContext db, TimeProvider time)
             return false;
 
         // A close that has not run yet already covers this issue. A second one would post its comment again.
-        if (await db.OwnerWrites.AnyAsync(w => w.IssueId == issue.Id && w.Kind == OwnerWriteKind.Close
+        var closeRuns = db.RuleRuns.Where(r => r.RuleId == Rule.CloseRuleId).Select(r => (long?)r.Id);
+        if (await db.OwnerWrites.AnyAsync(w => w.IssueId == issue.Id && w.Kind == OwnerWriteKind.Close && closeRuns.Contains(w.RuleRunId)
                 && (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting || w.Status == OwnerWriteStatus.Running), ct))
             return false;
 

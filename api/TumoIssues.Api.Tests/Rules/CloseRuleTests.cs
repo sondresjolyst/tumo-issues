@@ -39,7 +39,7 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         {
             await db.Database.ExecuteSqlRawAsync(
                 "TRUNCATE \"Repositories\", \"Issues\", \"Comments\", \"InboxEntries\", \"PlanItems\", \"SyncStates\", \"WebhookDeliveries\", "
-                + "\"RuleRuns\", \"OwnerWrites\", \"PullRequestLinks\" CASCADE",
+                + "\"RuleRuns\", \"OwnerWrites\", \"BulkRuns\", \"PullRequestLinks\" CASCADE",
                 Ct);
             return await db.Rules.Where(r => r.Id == Rule.CloseRuleId).ExecuteUpdateAsync(s => s.SetProperty(r => r.Enabled, true), Ct);
         });
@@ -178,6 +178,41 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
             await db.PlanItems.Where(p => p.IssueId == IssueId).Join(db.BoardColumns, p => p.ColumnId, c => c.Id, (p, c) => c.Role).SingleAsync(Ct)));
         Assert.Equal((IssueState.Closed, BoardColumnRole.Done), stored);
         Assert.Single(await RunsAsync());
+    }
+
+    [Fact]
+    public async Task Two_linked_prs_merging_at_once_close_the_issue_once()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(11, "Fixes #1", PullState.Open, 9);
+        using var stored = new CountdownEvent(2);
+        using var evaluated = new CountdownEvent(2);
+
+        // Each merge is stored in its own transaction, and neither is looked at before both are stored. Neither
+        // commits before both were looked at, unless one waits for the other, which then gets a moment to finish.
+        async Task MergeAsync(int number)
+        {
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await using var transaction = await db.Database.BeginTransactionAsync(Ct);
+            var at = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero);
+            await db.Issues.Where(i => i.RepositoryId == RepoA && i.Number == number).ExecuteUpdateAsync(s => s
+                .SetProperty(i => i.State, IssueState.Closed)
+                .SetProperty(i => i.ClosedAt, at)
+                .SetProperty(i => i.MergedAt, at), Ct);
+            stored.Signal();
+            await Task.Run(() => stored.Wait(TimeSpan.FromSeconds(30), Ct), Ct);
+            await scope.ServiceProvider.GetRequiredService<CloseRule>().EvaluateAsync(RepoA, 1, Ct);
+            evaluated.Signal();
+            await Task.Run(() => evaluated.Wait(TimeSpan.FromSeconds(2), Ct), Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        await Task.WhenAll(Task.Run(() => MergeAsync(10), Ct), Task.Run(() => MergeAsync(11), Ct));
+
+        var run = Assert.Single(await RunsAsync());
+        AssertQueuedClose(await WritesAsync(), run, "Closed by #10 and #11.");
     }
 
     [Fact]
@@ -322,6 +357,29 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
 
         Assert.Equal([OwnerWriteStatus.Failed, OwnerWriteStatus.Done], (await WritesAsync()).Select(w => w.Status));
         Assert.Equal(IssueState.Closed, await QueryAsync(db => db.Issues.Where(i => i.Id == IssueId).Select(i => i.State).SingleAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Bulk_close_still_queued_does_not_hold_back_the_close_rule()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await QueryAsync(async db =>
+        {
+            var bulk = new BulkRun { Action = "close", Total = 1, CreatedAt = ClosedAt };
+            db.BulkRuns.Add(bulk);
+            await db.SaveChangesAsync(Ct);
+            db.OwnerWrites.Add(new OwnerWrite
+            {
+                Kind = OwnerWriteKind.Close, IssueId = IssueId, Status = OwnerWriteStatus.Queued, BulkRunId = bulk.Id, CreatedAt = ClosedAt, NotBefore = ClosedAt,
+            });
+            return await db.SaveChangesAsync(Ct);
+        });
+
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+
+        var run = Assert.Single(await RunsAsync());
+        AssertQueuedClose([.. (await WritesAsync()).Where(w => w.BulkRunId is null)], run, "Closed by #10.");
     }
 
     [Fact]
