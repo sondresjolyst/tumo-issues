@@ -13,6 +13,7 @@
     "typeRoots": ["../app/node_modules/@types"],
     "paths": {
       "pg": ["../app/node_modules/@types/pg"],
+      "@modelcontextprotocol/sdk/*": ["../app/node_modules/@modelcontextprotocol/sdk/dist/esm/*"],
       "*": ["../app/node_modules/*"]
     }
   },
