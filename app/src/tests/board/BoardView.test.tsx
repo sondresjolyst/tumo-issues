@@ -1,7 +1,7 @@
 import { createElement, type ComponentProps } from 'react';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { DndContext } from '@dnd-kit/core';
+import type { DragDropProvider } from '@dnd-kit/react';
 import { toast } from 'sonner';
 import { BoardView } from '@/components/board/BoardView';
 import { getBoard, getColumns, moveBoardCard } from '@/services/board';
@@ -12,17 +12,17 @@ import { nav } from '../inbox/navigation';
 import { coded, columns, issue, repos } from '../inbox/fixtures';
 import { board, card } from './fixtures';
 
-type DndProps = ComponentProps<typeof DndContext>;
+type DndProps = ComponentProps<typeof DragDropProvider>;
 const dnd = vi.hoisted(() => ({ props: null as DndProps | null }));
 
-// The real context, with its handlers kept so a test can drop a card without pointer geometry, which jsdom lacks.
-vi.mock('@dnd-kit/core', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@dnd-kit/core')>();
+// The real provider, with its handlers kept so a test can drop a card without pointer geometry, which jsdom lacks.
+vi.mock('@dnd-kit/react', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@dnd-kit/react')>();
     return {
         ...actual,
-        DndContext: (props: DndProps) => {
+        DragDropProvider: (props: DndProps) => {
             dnd.props = props;
-            return createElement(actual.DndContext, props);
+            return createElement(actual.DragDropProvider, props);
         },
     };
 });
@@ -48,13 +48,28 @@ const laneIds = (name: string) =>
         .queryAllByRole('button')
         .map((b) => b.getAttribute('data-issue-id'));
 
-/** Drops card 11 on card 21, the top of Next. */
-const dropOnNext = async () => {
+/** Drags card 11 over the top half of card 21 in Next, then drops it there or cancels. */
+const dragToNext = async (canceled = false) => {
+    // The pointer sits above the middle of card 21, so the card goes in above it.
+    const source = { id: 11, manager: { dragOperation: { position: { current: { x: 0, y: 0 } } } } };
+    const target = { id: 21, shape: { center: { x: 0, y: 10 } } };
+    const resolved = () => Promise.resolve();
+    const manager = {
+        collisionObserver: { disable: () => {}, enable: () => {}, forceUpdate: () => {} },
+        actions: { setDropTarget: resolved },
+        renderer: { rendering: resolved() },
+        registry: { droppables: [] },
+    };
     await act(async () => {
-        dnd.props!.onDragStart?.({ active: { id: 11 } } as never);
-        dnd.props!.onDragEnd?.({ active: { id: 11 }, over: { id: 21 } } as never);
+        dnd.props!.onDragStart?.({ operation: { source, activatorEvent: null } } as never, manager as never);
+        dnd.props!.onDragOver?.({ operation: { source, target }, preventDefault: () => {} } as never, manager as never);
+    });
+    expect(laneIds('Next')).toEqual(['11', '21']);
+    await act(async () => {
+        dnd.props!.onDragEnd?.({ operation: { source, target }, canceled } as never, manager as never);
     });
 };
+const dropOnNext = () => dragToNext();
 
 describe('BoardView', () => {
     beforeEach(() => {
@@ -102,9 +117,19 @@ describe('BoardView', () => {
         expect(getBoard).toHaveBeenCalledTimes(1);
 
         // A closed card opens the panel but cannot be dragged.
-        const closed = screen.getByRole('button', { name: /Issue 41/ });
-        expect(closed).not.toHaveAttribute('aria-roledescription');
-        expect(screen.getByRole('button', { name: /Issue 11/ })).toHaveAttribute('aria-roledescription');
+        await waitFor(() => expect(screen.getByRole('button', { name: /Issue 11/ })).toHaveAttribute('aria-roledescription'));
+        expect(screen.getByRole('button', { name: /Issue 41/ })).not.toHaveAttribute('aria-roledescription');
+    });
+
+    it('a canceled drag puts the card back and saves nothing', async () => {
+        render(<BoardView />);
+        await screen.findByText('Issue 11');
+
+        await dragToNext(true);
+
+        expect(laneIds('Inbox')).toEqual(['11', '12']);
+        expect(laneIds('Next')).toEqual(['21']);
+        expect(moveBoardCard).not.toHaveBeenCalled();
     });
 
     it('clicking a card opens the issue panel and puts the issue in the url', async () => {

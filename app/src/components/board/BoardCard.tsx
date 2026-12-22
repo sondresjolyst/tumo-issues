@@ -1,11 +1,17 @@
 'use client';
 
-import { useSortable } from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
+import { useCallback } from 'react';
+import { SortableKeyboardPlugin } from '@dnd-kit/dom/sortable';
+import { useSortable } from '@dnd-kit/react/sortable';
 import { LabelChip } from '@/components/inbox/LabelChip';
 import type { BoardCard as Card } from '@/services/types';
 
 const cardClass = 'flex w-full flex-col gap-2 rounded-[10px] border bg-white p-3 text-left';
+
+// The board renders every move itself, so the plugin that reorders the cards in the DOM behind React stays off.
+const sortablePlugins = [SortableKeyboardPlugin];
+// A closed card takes drops but never drags.
+const closedDisabled = { draggable: true, droppable: false };
 
 /** What a card shows, in the lane and under the pointer while it is dragged. */
 export function CardBody({ card }: { card: Card }) {
@@ -45,30 +51,38 @@ export function CardBody({ card }: { card: Card }) {
 
 export interface BoardCardProps {
     card: Card;
+    /** The card's place in its lane. */
+    index: number;
+    /** The drop target ID of the card's lane. */
+    group: string;
     open: boolean;
     onOpen: (card: Card) => void;
     cardRef: (issueId: number, el: HTMLButtonElement | null) => void;
 }
 
 /** A card on the board. Open cards drag, closed ones only open the issue, since a closed card leaves the board outside Done. */
-export function BoardCard({ card, open, onOpen, cardRef }: BoardCardProps) {
+export function BoardCard({ card, index, group, open, onOpen, cardRef }: BoardCardProps) {
     const closed = card.state === 'Closed';
-    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    const { ref, targetRef, isDragging } = useSortable({
         id: card.issueId,
-        // Cards still drop between closed ones in Done.
-        disabled: { draggable: closed, droppable: false },
+        index,
+        group,
+        disabled: closed ? closedDisabled : false,
+        plugins: sortablePlugins,
     });
+    // A closed card is only a drop target, so cards still drop between closed ones in Done and it carries no drag attributes.
+    const attach = useCallback(
+        (el: HTMLButtonElement | null) => {
+            (closed ? targetRef : ref)(el);
+            cardRef(card.issueId, el);
+        },
+        [closed, ref, targetRef, cardRef, card.issueId],
+    );
     return (
         <button
             type="button"
-            ref={(el) => {
-                setNodeRef(el);
-                cardRef(card.issueId, el);
-            }}
+            ref={attach}
             data-issue-id={card.issueId}
-            style={{ transform: CSS.Translate.toString(transform), transition }}
-            {...(closed ? {} : attributes)}
-            {...(closed ? {} : listeners)}
             onClick={() => onOpen(card)}
             className={`${cardClass} ${open ? 'border-blue-700 ring-1 ring-blue-700' : 'border-gray-200'} ${closed ? 'cursor-pointer' : 'cursor-grab touch-manipulation'} ${isDragging ? 'opacity-40' : ''} hover:border-gray-300 focus-visible:outline-2 focus-visible:outline-blue-700`}
         >
