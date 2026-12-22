@@ -150,7 +150,7 @@ export function IssueListView() {
     const titles = useRef(new Map<number, HTMLButtonElement>());
     const panelRef = useRef<HTMLElement>(null);
     const headingRef = useRef<HTMLHeadingElement>(null);
-    const { leaveRef, afterLeave } = usePanelLeave();
+    const { leaveRef, afterLeave } = usePanelLeave(params.toString());
     const labelRequests = useRef(new Set<number>());
 
     // Only the newest request may show its answer, so a slow one never overwrites a later filter.

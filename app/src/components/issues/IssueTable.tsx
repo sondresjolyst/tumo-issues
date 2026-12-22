@@ -71,11 +71,14 @@ export function IssueTable({ rows, columns, selected, onSelect, openIssueId, onO
                                 key={row.id}
                                 data-opens-issue=""
                                 onClick={(e) => {
-                                    if (!(e.target as Element).closest('button, input, a, label')) onOpen(row);
+                                    if ((e.target as Element).closest('button, input, a, label, [data-select-cell]')) return;
+                                    // Releasing a text selection is no click on the row.
+                                    if (window.getSelection()?.isCollapsed === false) return;
+                                    onOpen(row);
                                 }}
                                 className={`cursor-pointer ${open ? 'bg-blue-50 shadow-[inset_3px_0_0_#1D4ED8]' : ''}`}
                             >
-                                <td className={td}>
+                                <td className={td} data-select-cell="">
                                     <input
                                         type="checkbox"
                                         aria-label={`Select ${name}`}

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IssueListView } from '@/components/issues/IssueListView';
 import { getColumns } from '@/services/board';
@@ -101,6 +101,15 @@ describe('IssueListView', () => {
         const second = screen.getByRole('button', { name: 'Issue 2' }).closest('tr')!;
         await user.click(within(second).getByText('garge-app #202'));
         expect(nav.query.get('issue')).toBe('2');
+
+        // The checkbox cell only selects, also around the box, and a selection in a row opens nothing.
+        await user.click(within(screen.getByRole('button', { name: 'Issue 3' }).closest('tr')!).getAllByRole('cell')[0]);
+        expect(nav.query.get('issue')).toBe('2');
+        const third = within(screen.getByRole('button', { name: 'Issue 3' }).closest('tr')!).getByText('garge-app #203');
+        document.getSelection()!.selectAllChildren(third);
+        fireEvent.click(third);
+        expect(nav.query.get('issue')).toBe('2');
+        document.getSelection()!.removeAllRanges();
 
         await user.click(within(second).getByRole('checkbox'));
         expect(within(second).getByRole('checkbox')).toBeChecked();

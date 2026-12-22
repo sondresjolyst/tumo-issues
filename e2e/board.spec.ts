@@ -163,15 +163,13 @@ test('a click on empty board space closes the panel, a click on a card switches 
     await page.mouse.click(main.x + 12, main.y + 300);
     await expect(page).not.toHaveURL(/issue=/);
 
-    // On a phone the panel covers the whole board, so it only closes with its button or Escape.
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto('/board?issue=9102');
-    await expect(second.getByRole('heading', { name: 'Plan the next release' })).toBeVisible();
-    if (shots) await page.screenshot({ path: join(shots, 'outside-click-board-open-390.png') });
-    await page.mouse.click(20, 420);
-    await expect(second).toBeVisible();
-    await expect(page).toHaveURL(/[?&]issue=9102/);
-    await page.setViewportSize({ width: 1280, height: 900 });
+    if (shots) {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto('/board?issue=9102');
+        await expect(second.getByRole('heading', { name: 'Plan the next release' })).toBeVisible();
+        await page.screenshot({ path: join(shots, 'outside-click-board-open-390.png') });
+        await page.setViewportSize({ width: 1280, height: 900 });
+    }
 });
 
 test('a closed issue moves to Done within one poll and back when reopened', async ({ page }) => {

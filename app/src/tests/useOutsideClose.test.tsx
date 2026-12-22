@@ -133,9 +133,16 @@ describe('useOutsideClose', () => {
         fireEvent.pointerDown(space, { pointerType: 'touch', isPrimary: true, button: 0 });
         fireEvent.pointerUp(space, { pointerType: 'touch', isPrimary: true, button: 0 });
         expect(fireEvent.mouseDown(space)).toBe(false);
-        fireEvent.click(space);
+        fireEvent.click(space, { detail: 1 });
         expect(close).toHaveBeenCalledTimes(1);
         expect(underneath).not.toHaveBeenCalled();
+
+        // A click from the keyboard or from code still goes through.
+        fireEvent.pointerDown(space, { pointerType: 'touch', isPrimary: true, button: 0 });
+        fireEvent.pointerUp(space, { pointerType: 'touch', isPrimary: true, button: 0 });
+        fireEvent.click(space, { detail: 0 });
+        expect(underneath).toHaveBeenCalledTimes(1);
+        underneath.mockReset();
 
         // The next press is a new gesture.
         fireEvent.pointerDown(space, { pointerType: 'mouse', isPrimary: true, button: 0 });

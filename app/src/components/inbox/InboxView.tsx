@@ -66,7 +66,7 @@ export function InboxView() {
     const openedFrom = useRef<number | null>(null);
     const panelRef = useRef<HTMLElement>(null);
     const headingRef = useRef<HTMLHeadingElement>(null);
-    const { leaveRef, afterLeave } = usePanelLeave();
+    const { leaveRef, afterLeave } = usePanelLeave(params.toString());
 
     const query = useMemo<InboxQuery>(
         () => ({ repoIds, hideBots, show, page: pageNo, includeTriaged: showTriaged }),

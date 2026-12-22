@@ -73,6 +73,9 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     const savedNoteText = useRef('');
     const replyText = useRef(reply);
     const pendingSaves = useRef(0);
+    // Set when a close found the note unsaved, and by Close without saving, which lets the panel go.
+    const [leaveFailed, setLeaveFailed] = useState(false);
+    const letGo = useRef(false);
 
     /** Shows the typed note and keeps it in storage until it is saved. */
     const showNote = (text: string) => {
@@ -211,17 +214,27 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
      * waits in storage instead, so the panel still closes.
      */
     const leave: PanelLeave = () => {
-        if (columns === null || (pendingSaves.current === 0 && noteText.current === savedNoteText.current)) return true;
+        if (letGo.current || columns === null) return true;
+        if (pendingSaves.current === 0 && noteText.current === savedNoteText.current) return true;
+        // Waits for every save, also one queued while it waits, so the note's own save or a later one that sends it has run.
+        const settle = async () => {
+            while (pendingSaves.current > 0) await planQueue.current;
+        };
         return (async () => {
-            await planQueue.current;
+            await settle();
             if (noteText.current !== savedNoteText.current) {
                 queuePlan({ note: noteText.current || null });
-                await planQueue.current;
+                await settle();
             }
             const saved = noteText.current === savedNoteText.current;
+            setLeaveFailed(!saved);
             if (!saved) noteBoxRef.current?.querySelector('textarea')?.focus();
             return saved;
         })();
+    };
+    const closeWithoutSaving = () => {
+        letGo.current = true;
+        onClose();
     };
     const leaveNow = useRef(leave);
     useEffect(() => {
@@ -396,6 +409,18 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                         </Alert>
                     )}
                     {planError && <Alert variant="error">{planError}</Alert>}
+                    {leaveFailed && note !== savedNote && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px] text-gray-700">
+                            <button
+                                type="button"
+                                onClick={closeWithoutSaving}
+                                className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-gray-900 hover:bg-gray-50"
+                            >
+                                Close without saving
+                            </button>
+                            <span>The note is kept in this tab and comes back when you open the issue again.</span>
+                        </div>
+                    )}
 
                     <LabelEditor
                         repoId={detail.repositoryId}

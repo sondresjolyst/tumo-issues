@@ -7,6 +7,7 @@ import { getIssue, postComment, savePlan } from '@/services/issues';
 import { getRepos } from '@/services/repos';
 import { getColumns } from '@/services/board';
 import { nav } from './navigation';
+import type { Plan } from '@/services/types';
 import { coded, columns, issue, item, page, repos } from './fixtures';
 
 vi.mock('next/navigation', async () => (await import('./navigation')).navigationMock());
@@ -277,6 +278,33 @@ describe('InboxView', () => {
             const note = await typeNote(user);
             await user.click(screen.getByRole('button', { name: /Battery level jumps/ }));
             await stillOpen(note);
+        });
+
+        it('with Close without saving, and the note comes back on the next open', async () => {
+            const user = userEvent.setup();
+            await typeNote(user);
+            await user.click(screen.getByRole('button', { name: 'Close panel' }));
+            await screen.findByText('The server did not answer.');
+            await user.click(screen.getByRole('button', { name: 'Close without saving' }));
+            expect(nav.query.get('issue')).toBeNull();
+            expect(screen.queryByRole('region', { name: /^Issue / })).toBeNull();
+
+            await user.click(screen.getByRole('button', { name: /Sensor shows offline/ }));
+            expect(await screen.findByRole('textbox', { name: 'Private note' })).toHaveValue('Check the MQTT reconnect');
+        });
+
+        it('a save that ends after the owner changed a filter leaves the new filter alone', async () => {
+            const user = userEvent.setup();
+            await typeNote(user);
+            let done: (p: Plan) => void = () => {};
+            vi.mocked(savePlan).mockReturnValue(new Promise((resolve) => (done = resolve)));
+            await user.click(screen.getByRole('button', { name: 'Close panel' }));
+            await user.click(screen.getByRole('switch', { name: 'Hide bots' }));
+            expect(nav.query.get('hideBots')).toBe('1');
+
+            await act(async () => done({ columnId: 1, previousColumnId: null, priority: 'Normal', note: 'Check the MQTT reconnect', rank: 'a' }));
+            expect(nav.query.get('hideBots')).toBe('1');
+            expect(nav.query.get('issue')).toBe('11');
         });
 
         it('and closes once the save works', async () => {

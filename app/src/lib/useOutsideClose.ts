@@ -47,7 +47,8 @@ export function useOutsideClose(active: boolean, panelRef: RefObject<HTMLElement
             if (swallowing()) e.preventDefault();
         };
         const onClick = (e: MouseEvent) => {
-            if (!swallowing()) return;
+            // A click from the keyboard or from code has no tap behind it.
+            if (!swallowing() || e.detail === 0) return;
             swallowUntil.current = 0;
             e.preventDefault();
             e.stopPropagation();

@@ -91,7 +91,7 @@ export function BoardView() {
     const cards = useRef(new Map<number, HTMLButtonElement>());
     const headingRef = useRef<HTMLHeadingElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
-    const { leaveRef, afterLeave } = usePanelLeave();
+    const { leaveRef, afterLeave } = usePanelLeave(params.toString());
 
     // The folded columns, read from storage once per column when a load first shows it.
     const [folds, setFolds] = useState<Record<number, boolean>>({});
