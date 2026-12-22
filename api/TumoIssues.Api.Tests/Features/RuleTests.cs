@@ -193,6 +193,40 @@ public sealed class RuleTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
         await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct));
     }
 
+    [Theory]
+    [InlineData("actions", OwnerWriteStatus.NotAttempted, RuleEndpoints.RuleChanged)]
+    [InlineData("conditions", OwnerWriteStatus.NotAttempted, RuleEndpoints.RuleChanged)]
+    [InlineData("off", OwnerWriteStatus.NotAttempted, RuleEndpoints.RuleOff)]
+    [InlineData("name", OwnerWriteStatus.Queued, null)]
+    public async Task Rule_edit_ends_the_writes_queued_under_its_old_version(string edit, OwnerWriteStatus status, string? code)
+    {
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct));
+        using var client = await factory.SignedInClientAsync();
+        var request = Request("Customer", AddLabel("customer"));
+        var rule = (await (await PostAsync(client, request)).Content.ReadFromJsonAsync<RuleDto>(ReadSeed.Json, Ct))!;
+        var run = new RuleRun { RuleId = rule.Id, EventKey = "a", IssueId = 7, RepoName = "repo", Number = 7, FiredAt = ReadSeed.T0 };
+        await _seed.SaveAsync(db => db.RuleRuns.Add(run));
+        await _seed.SaveAsync(db => db.OwnerWrites.Add(new OwnerWrite
+        {
+            Kind = OwnerWriteKind.AddLabel, IssueId = 7, Value = "customer", Status = OwnerWriteStatus.Queued, RuleRunId = run.Id,
+            CreatedAt = ReadSeed.T0, NotBefore = ReadSeed.T0,
+        }));
+
+        var update = edit switch
+        {
+            "actions" => request with { Actions = [AddLabel("bug")] },
+            "conditions" => request with { Conditions = NoConditions with { Text = "crash" } },
+            "off" => request with { Enabled = false },
+            _ => request with { Name = "Customers" },
+        };
+        var response = await client.PutAsJsonAsync($"/api/rules/{rule.Id}", update, ReadSeed.Json, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var write = await _seed.WithDbAsync(db => db.OwnerWrites.AsNoTracking().SingleAsync(Ct));
+        Assert.Equal((status, code), (write.Status, write.Code));
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct));
+    }
+
     [Fact]
     public async Task Rule_name_taken_ignoring_case_is_refused()
     {

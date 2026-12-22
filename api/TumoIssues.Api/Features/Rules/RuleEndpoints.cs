@@ -1,3 +1,4 @@
+using System.Text.Json;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 using TumoIssues.Api.Features.Board;
@@ -68,6 +69,9 @@ public sealed class RuleEndpoints : IEndpoint
     /// <summary>The code of a write that did not run because its rule was switched off or deleted.</summary>
     public const string RuleOff = "ruleOff";
 
+    /// <summary>The code of a write that did not run because its rule was changed after it was queued.</summary>
+    public const string RuleChanged = "ruleChanged";
+
     private static readonly TimeSpan RunsCountedFor = TimeSpan.FromDays(7);
 
     public void Map(IEndpointRouteBuilder app)
@@ -125,6 +129,10 @@ public sealed class RuleEndpoints : IEndpoint
             .ToList();
         rule.UpdatedAt = now;
     }
+
+    /// <summary>What decides when the rule acts and what it does, as text to compare.</summary>
+    private static string Behavior(Rule rule) =>
+        JsonSerializer.Serialize(new { rule.Trigger, rule.TriggerLabel, rule.Conditions, rule.Actions });
 
     private static Task<Dictionary<long, int>> RunCountsAsync(AppDbContext db, DateTimeOffset now, long? ruleId, CancellationToken ct)
     {
@@ -237,6 +245,7 @@ public sealed class RuleEndpoints : IEndpoint
             return Conflict("ruleNameTaken");
 
         var now = clock.GetUtcNow();
+        var before = Behavior(rule);
         Apply(rule, request, now);
         try
         {
@@ -246,6 +255,11 @@ public sealed class RuleEndpoints : IEndpoint
         {
             return Conflict("ruleNameTaken");
         }
+        // Writes queued under the old trigger, conditions or actions are not what the rule does now. A new name keeps them.
+        if (!rule.Enabled)
+            await StopWritesAsync(db, id, RuleOff, now, ct);
+        else if (Behavior(rule) != before)
+            await StopWritesAsync(db, id, RuleChanged, now, ct);
         await transaction.CommitAsync(ct);
         return Results.Ok(await DtoAsync(db, rule, now, ct));
     }
@@ -260,7 +274,7 @@ public sealed class RuleEndpoints : IEndpoint
         if (changed == 0)
             return Results.NotFound();
         if (!request.Enabled)
-            await StopWritesAsync(db, id, now, ct);
+            await StopWritesAsync(db, id, RuleOff, now, ct);
         await transaction.CommitAsync(ct);
         return Results.NoContent();
     }
@@ -274,7 +288,7 @@ public sealed class RuleEndpoints : IEndpoint
         if (rule.IsBuiltIn)
             return Conflict("ruleBuiltIn");
         // Before the delete, which takes the rule's runs with it.
-        await StopWritesAsync(db, id, clock.GetUtcNow(), ct);
+        await StopWritesAsync(db, id, RuleOff, clock.GetUtcNow(), ct);
         await db.Rules.Where(r => r.Id == id).ExecuteDeleteAsync(ct);
         await transaction.CommitAsync(ct);
         return Results.NoContent();
@@ -282,16 +296,16 @@ public sealed class RuleEndpoints : IEndpoint
 
     /// <summary>
     /// Ends the GitHub writes of the rule that have not run yet, such as those waiting for the owner's next sign-in,
-    /// so a rule switched off or deleted writes nothing more.
+    /// so a rule switched off, changed or deleted writes nothing more under its old version.
     /// </summary>
-    private static Task<int> StopWritesAsync(AppDbContext db, long ruleId, DateTimeOffset now, CancellationToken ct)
+    private static Task<int> StopWritesAsync(AppDbContext db, long ruleId, string code, DateTimeOffset now, CancellationToken ct)
     {
         var runs = db.RuleRuns.Where(r => r.RuleId == ruleId).Select(r => (long?)r.Id);
         return db.OwnerWrites
             .Where(w => runs.Contains(w.RuleRunId) && (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting))
             .ExecuteUpdateAsync(s => s
                 .SetProperty(w => w.Status, OwnerWriteStatus.NotAttempted)
-                .SetProperty(w => w.Code, RuleOff)
+                .SetProperty(w => w.Code, code)
                 .SetProperty(w => w.EchoPending, false)
                 .SetProperty(w => w.FinishedAt, now), ct);
     }
