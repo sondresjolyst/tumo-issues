@@ -111,6 +111,7 @@ public sealed class BulkEndpoints : IEndpoint
                 IssueId = id,
                 Value = BulkActions.IsLabel(request.Action) ? request.Label : null,
                 Status = status,
+                Origin = OwnerWriteOrigin.Bulk,
                 Code = code,
                 Position = position,
                 CreatedAt = now,

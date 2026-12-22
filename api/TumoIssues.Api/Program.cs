@@ -45,6 +45,7 @@ builder.Services.AddScoped<IssueWriter>();
 builder.Services.AddScoped<RuleEvents>();
 builder.Services.AddScoped<CloseRule>();
 builder.Services.AddScoped<RuleEngine>();
+builder.Services.AddSingleton<OwnerWriteWaiter>();
 builder.Services.AddSingleton<OwnerWriteRunner>();
 builder.Services.AddSingleton<IOwnerWriteSignal>(sp => sp.GetRequiredService<OwnerWriteRunner>());
 builder.Services.AddHostedService<OwnerWriteService>();
@@ -74,6 +75,8 @@ bool IsActive(User user) => !user.IsDeleted && owner!.CurrentValue.IsOwner(user.
 
 builder.Services.AddAppKitJwtBearer<User>(IsActive);
 builder.Services.AddTumoIssuesMcp(builder.Configuration, IsActive);
+builder.Services.Configure<McpToolOptions>(builder.Configuration.GetSection("McpTools"));
+builder.Services.AddScoped<AgentWrites>();
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 

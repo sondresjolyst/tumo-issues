@@ -16,7 +16,7 @@ public sealed class RunnerEndpoints : IEndpoint
 
     private static async Task<IResult> GetAsync(AppDbContext db, CancellationToken ct)
     {
-        var waiting = await db.OwnerWrites.CountAsync(w => w.Status == OwnerWriteStatus.Waiting && w.BulkRunId == null, ct);
+        var waiting = await db.OwnerWrites.CountAsync(w => w.Status == OwnerWriteStatus.Waiting && w.Origin == OwnerWriteOrigin.Rule, ct);
         var pending = await db.OwnerWrites
             .Where(w => w.BulkRunId != null
                 && (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting || w.Status == OwnerWriteStatus.Running))

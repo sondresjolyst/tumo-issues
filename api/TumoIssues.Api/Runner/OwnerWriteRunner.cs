@@ -12,18 +12,20 @@ namespace TumoIssues.Api.Runner;
 /// <summary>
 /// Sends the queued <see cref="OwnerWrite"/> rows to GitHub as the owner, one at a time in <see cref="OwnerWrite.Id"/>
 /// order, because GitHub asks for one user's writes to be made serially. Each row runs in a DI scope of its own.
-/// <see cref="OwnerWriteService"/> runs the loop. Rule writes without a valid owner token wait for the next sign-in.
+/// <see cref="OwnerWriteService"/> runs the loop. Rule and agent writes without a valid owner token wait for the next
+/// sign-in. <see cref="OwnerWriteWaiter"/> hears when a row settles.
 /// </summary>
-public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimeProvider time, ILogger<OwnerWriteRunner> logger)
+public sealed partial class OwnerWriteRunner(
+    IServiceScopeFactory scopes, OwnerWriteWaiter waiter, TimeProvider time, ILogger<OwnerWriteRunner> logger)
     : IOwnerWriteSignal, IDisposable
 {
     /// <summary>The code of a write a stopped process left running. Whether GitHub took it is not known.</summary>
     public const string Interrupted = "interrupted";
 
-    /// <summary>How many times a rule write is tried while GitHub is unavailable before it fails.</summary>
+    /// <summary>How many times a rule or agent write is tried while GitHub is unavailable before it fails.</summary>
     public const int MaxAttempts = 5;
 
-    /// <summary>How long a rule write waits after GitHub was unavailable and named no time.</summary>
+    /// <summary>How long a rule or agent write waits after GitHub was unavailable and named no time.</summary>
     public static readonly TimeSpan RetryWait = TimeSpan.FromMinutes(1);
 
     private readonly SemaphoreSlim _wake = new(0, 1);
@@ -207,6 +209,47 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
     /// </summary>
     private async Task<RunOutcome> RunAsync(long id, CancellationToken ct)
     {
+        // Null while the run has not answered, such as when it threw after ending the row.
+        RunOutcome? outcome = null;
+        try
+        {
+            outcome = await RunRowAsync(id, ct);
+            return outcome.Value;
+        }
+        finally
+        {
+            if (outcome != RunOutcome.Skipped)
+                await TellWaitersAsync(id, outcome == RunOutcome.Parked);
+        }
+    }
+
+    /// <summary>
+    /// Tells the waiter how the row ended. A row parked for a sign-in also parked the other queued rule and agent
+    /// writes, so the waiting agent writes are told too. Their callers read the row after the wait anyway, so a
+    /// failure here is only logged.
+    /// </summary>
+    private async Task TellWaitersAsync(long id, bool parked)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var rows = await db.OwnerWrites.AsNoTracking()
+                .Where(w => w.Id == id || (parked && w.Origin == OwnerWriteOrigin.Agent && w.Status == OwnerWriteStatus.Waiting))
+                .Select(w => new { w.Id, w.Status })
+                .ToListAsync(CancellationToken.None);
+            foreach (var row in rows.Where(r => r.Status is OwnerWriteStatus.Done or OwnerWriteStatus.Unchanged
+                         or OwnerWriteStatus.Failed or OwnerWriteStatus.Waiting))
+                waiter.Settled(row.Id, row.Status);
+        }
+        catch (Exception ex)
+        {
+            LogTellFailed(logger, id, ex);
+        }
+    }
+
+    private async Task<RunOutcome> RunRowAsync(long id, CancellationToken ct)
+    {
         await using var scope = scopes.CreateAsyncScope();
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<AppDbContext>();
@@ -216,7 +259,7 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
             .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Queued)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(w => w.Status, OwnerWriteStatus.Running)
-                .SetProperty(w => w.EchoPending, w => w.BulkRunId == null && (w.Kind == OwnerWriteKind.AddLabel || w.Kind == OwnerWriteKind.Comment)), ct);
+                .SetProperty(w => w.EchoPending, w => w.Origin == OwnerWriteOrigin.Rule && (w.Kind == OwnerWriteKind.AddLabel || w.Kind == OwnerWriteKind.Comment)), ct);
         if (claimed == 0)
             return RunOutcome.Skipped;
 
@@ -242,6 +285,7 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
                 OwnerWriteKind.AddLabel => target.Labels.Any(l => SameLabel(l.Name, write.Value)),
                 OwnerWriteKind.RemoveLabel => !target.Labels.Any(l => SameLabel(l.Name, write.Value)),
                 OwnerWriteKind.Close => target.State == IssueState.Closed,
+                OwnerWriteKind.Reopen => target.State == IssueState.Open,
                 // The close rule's comment only goes with its close, so an issue closed meanwhile gets neither.
                 OwnerWriteKind.Comment => target.State == IssueState.Closed && write.RuleRunId is { } runId
                     && await db.RuleRuns.AnyAsync(r => r.Id == runId && r.RuleId == Rule.CloseRuleId, ct),
@@ -363,6 +407,10 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
                 // The writer moves a closed issue's plan item to Done.
                 var closed = await github.SetStateAsync(target.FullName, target.Number, IssueState.Closed, ct);
                 return new Answer((writer, token) => writer.UpsertIssueAsync(closed, target.RepositoryId, isNew: false, token), _ => false);
+            case OwnerWriteKind.Reopen:
+                // The writer moves a reopened issue's plan item back to the column it left.
+                var reopened = await github.SetStateAsync(target.FullName, target.Number, IssueState.Open, ct);
+                return new Answer((writer, token) => writer.UpsertIssueAsync(reopened, target.RepositoryId, isNew: false, token), _ => false);
             case OwnerWriteKind.Comment:
                 var comment = await github.CommentAsync(target.FullName, target.Number, write.Value ?? "", ct);
                 return new Answer(
@@ -379,8 +427,9 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
     /// <summary>
     /// Stores GitHub's answer and marks the row done in one transaction, with the rules the stored change fires. A
     /// rule write's own label or comment fires nothing, so rules never act on their own writes, but a change someone
-    /// else made just before still does. When the store fails, GitHub took the write anyway, so the row is done and
-    /// the webhook or the sync brings the stored issue up to date.
+    /// else made just before still does. A bulk or agent write is the owner's own change, so it fires rules. When the
+    /// store fails, GitHub took the write anyway, so the row is done and the webhook or the sync brings the stored
+    /// issue up to date.
     /// </summary>
     private async Task StoreAsync(IServiceProvider services, AppDbContext db, OwnerWrite write, Answer answer, CancellationToken ct)
     {
@@ -397,7 +446,7 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
                 await answer.Store(writer, ct);
                 // When the answer stored the label or comment, the webhook that echoes it changes nothing stored and
                 // fires no event, so no echo is waited for.
-                var storedOwn = write.BulkRunId is null && events.RemoveWhere(answer.IsOwn) > 0;
+                var storedOwn = write.Origin == OwnerWriteOrigin.Rule && events.RemoveWhere(answer.IsOwn) > 0;
                 await rules.FireAsync(ct);
                 await MarkDoneAsync(db, write.Id, ct, noEcho: storedOwn);
                 await transaction.CommitAsync(ct);
@@ -444,19 +493,20 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
     }
 
     /// <summary>
-    /// A rule write without a token waits, and so does every other queued rule write. A rule write GitHub cannot take
-    /// now is tried again later, and the other queued rule writes wait as long, since GitHub's limit holds for all.
+    /// A rule or agent write without a token waits, and so does every other queued rule or agent write. One GitHub
+    /// cannot take now is tried again later, and the other queued rule and agent writes wait as long, since GitHub's
+    /// limit holds for all.
     /// A bulk write without a token or with GitHub unavailable stops the rest of its own run. Another bulk run keeps
     /// going and gets GitHub's own answer. Other failures fail the row only.
     /// </summary>
     private async Task FailAsync(AppDbContext db, OwnerWrite write, string code, TimeSpan? retryAfter, CancellationToken ct)
     {
         var now = time.GetUtcNow();
-        var isRule = write.BulkRunId is null;
-        if (isRule && code == GitHubErrors.SignInNeeded)
+        var retries = write.Origin != OwnerWriteOrigin.Bulk;
+        if (retries && code == GitHubErrors.SignInNeeded)
         {
             await db.OwnerWrites
-                .Where(w => w.Id == write.Id || (w.Status == OwnerWriteStatus.Queued && w.BulkRunId == null))
+                .Where(w => w.Id == write.Id || (w.Status == OwnerWriteStatus.Queued && w.Origin != OwnerWriteOrigin.Bulk))
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(w => w.Status, OwnerWriteStatus.Waiting)
                     .SetProperty(w => w.EchoPending, false), ct);
@@ -466,7 +516,7 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
         // Without a rate limit wait, GitHub may have taken the write, such as on a timeout or a 502. A label or a
         // close is safe to send again, a comment would be posted twice.
         var mayHaveWritten = code == GitHubErrors.Unavailable && retryAfter is null;
-        if (isRule && code == GitHubErrors.Unavailable && write.Attempts + 1 < MaxAttempts
+        if (retries && code == GitHubErrors.Unavailable && write.Attempts + 1 < MaxAttempts
             && !(write.Kind == OwnerWriteKind.Comment && mayHaveWritten))
         {
             var notBefore = now + (retryAfter ?? RetryWait);
@@ -479,7 +529,7 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
                     .SetProperty(w => w.Attempts, write.Attempts + 1)
                     .SetProperty(w => w.NotBefore, notBefore), ct);
             await db.OwnerWrites
-                .Where(w => w.Status == OwnerWriteStatus.Queued && w.BulkRunId == null && w.NotBefore < notBefore)
+                .Where(w => w.Status == OwnerWriteStatus.Queued && w.Origin != OwnerWriteOrigin.Bulk && w.NotBefore < notBefore)
                 .ExecuteUpdateAsync(s => s.SetProperty(w => w.NotBefore, notBefore), ct);
             await transaction.CommitAsync(ct);
             return;
@@ -495,7 +545,7 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
                     .SetProperty(w => w.EchoPending, w => w.EchoPending && mayHaveWritten)
                     .SetProperty(w => w.Attempts, code == GitHubErrors.Unavailable ? write.Attempts + 1 : write.Attempts)
                     .SetProperty(w => w.FinishedAt, now), ct);
-            if (!isRule && code is GitHubErrors.SignInNeeded or GitHubErrors.Unavailable)
+            if (write.Origin == OwnerWriteOrigin.Bulk && code is GitHubErrors.SignInNeeded or GitHubErrors.Unavailable)
             {
                 await db.OwnerWrites
                     .Where(w => w.Status == OwnerWriteStatus.Queued && w.BulkRunId == write.BulkRunId)
@@ -513,6 +563,9 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Owner write {WriteId} failed on GitHub with {Code}")]
     private static partial void LogWriteFailed(ILogger logger, long writeId, string code);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The waiters of owner write {WriteId} could not be told how it ended")]
+    private static partial void LogTellFailed(ILogger logger, long writeId, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "GitHub took owner write {WriteId} but the local write failed with {ExceptionType}")]
     private static partial void LogStoreFailed(ILogger logger, long writeId, string exceptionType);

@@ -93,6 +93,7 @@ public sealed class CloseRule(AppDbContext db, TimeProvider time)
                 IssueId = issue.Id,
                 Value = value,
                 Status = OwnerWriteStatus.Queued,
+                Origin = OwnerWriteOrigin.Rule,
                 RuleRunId = run.Id,
                 Position = position,
                 CreatedAt = now,

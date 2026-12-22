@@ -210,6 +210,7 @@ public sealed class RuleEngine(
                         IssueId = subject.Target.Id,
                         Value = value,
                         Status = OwnerWriteStatus.Queued,
+                        Origin = OwnerWriteOrigin.Rule,
                         Position = position,
                         CreatedAt = now,
                         NotBefore = now,
