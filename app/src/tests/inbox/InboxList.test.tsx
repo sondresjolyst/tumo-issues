@@ -246,7 +246,7 @@ describe('InboxView', () => {
             return note;
         };
         const stillOpen = async (note: HTMLElement) => {
-            expect(await screen.findByText('The server did not answer.')).toBeInTheDocument();
+            expect(await screen.findByText('Could not save the note.')).toBeInTheDocument();
             expect(nav.query.get('issue')).toBe('11');
             expect(screen.getByRole('region', { name: 'Issue garge-app #212' })).toBeInTheDocument();
             expect(note).toHaveValue('Check the MQTT reconnect');
@@ -284,7 +284,7 @@ describe('InboxView', () => {
             const user = userEvent.setup();
             await typeNote(user);
             await user.click(screen.getByRole('button', { name: 'Close panel' }));
-            await screen.findByText('The server did not answer.');
+            await screen.findByText('Could not save the note.');
             await user.click(screen.getByRole('button', { name: 'Close without saving' }));
             expect(nav.query.get('issue')).toBeNull();
             expect(screen.queryByRole('region', { name: /^Issue / })).toBeNull();
@@ -297,12 +297,12 @@ describe('InboxView', () => {
             const user = userEvent.setup();
             const note = await typeNote(user);
             await user.click(screen.getByRole('button', { name: 'Close panel' }));
-            await screen.findByText('The server did not answer.');
+            await screen.findByText('Could not save the note.');
             vi.mocked(savePlan).mockReturnValue(new Promise(() => {}));
             note.focus();
             await user.tab();
             expect(savePlan).toHaveBeenCalledTimes(3);
-            expect(screen.getByText('The server did not answer.')).toBeInTheDocument();
+            expect(screen.getByText('Could not save the note.')).toBeInTheDocument();
             expect(screen.getByRole('button', { name: 'Close without saving' })).toBeInTheDocument();
         });
 

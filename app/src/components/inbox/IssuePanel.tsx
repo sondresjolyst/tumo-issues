@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, type Ref, type RefObject } from 're
 import Link from 'next/link';
 import { Markdown } from '@sjolystinnovation/app-kit/markdown';
 import { Alert, TextArea } from '@sjolystinnovation/app-kit/ui';
-import { actionErrorText, errorCode, GITHUB_SIGN_IN_NEEDED, PLAN_CONFLICT } from '@/lib/actionErrors';
+import { actionErrorText, codeText, errorCode, GITHUB_SIGN_IN_NEEDED, PLAN_CONFLICT } from '@/lib/actionErrors';
 import { readDraft, readNoteDraft, writeDraft, writeNoteDraft } from '@/lib/drafts';
 import type { PanelLeave } from '@/lib/panelLeave';
 import { ageAgo } from '@/lib/time';
@@ -195,10 +195,13 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
             } catch (err) {
                 if (ticket !== planTicket.current) return;
                 const kept = confirmedPlan.current;
+                const noteFailed = localPlan.current.note !== kept.note;
                 localPlan.current = { ...kept, note: localPlan.current.note };
                 setColumn(kept.columnId);
                 setPriority(kept.priority);
-                setPlanError(actionErrorText(err, 'Could not save the plan.'));
+                setPlanError(
+                    noteFailed ? codeText(errorCode(err), 'Could not save the note.') : actionErrorText(err, 'Could not save the plan.'),
+                );
             }
         };
         const save = async () => {
