@@ -49,10 +49,10 @@ test('the repos page matches the fake GitHub and shows live webhooks', async ({ 
     const byOpen = [...rows].sort((a, b) => b.open - a.open || byName(a, b)).map((r) => r.name);
     await page.getByRole('button', { name: 'Open', exact: true }).click();
     await expect(page).toHaveURL(/\/repos\?sort=open&dir=desc$/);
-    await expect(page.getByRole('columnheader', { name: 'Open' })).toHaveAttribute('aria-sort', 'descending');
+    await expect(page.getByRole('columnheader', { name: 'Open', exact: true })).toHaveAttribute('aria-sort', 'descending');
     await expect(repoNames()).toHaveText(byOpen);
     await page.reload();
-    await expect(page.getByRole('columnheader', { name: 'Open' })).toHaveAttribute('aria-sort', 'descending');
+    await expect(page.getByRole('columnheader', { name: 'Open', exact: true })).toHaveAttribute('aria-sort', 'descending');
     await expect(repoNames()).toHaveText(byOpen);
     await shoot(page, 'repos-sorted');
 });
