@@ -1,5 +1,6 @@
 import { requireEnv } from '@sjolystinnovation/app-kit';
-import { createApiClient, request } from '@sjolystinnovation/app-kit/api';
+import { createApiClient } from '@sjolystinnovation/app-kit/api';
+import { request } from '@/lib/request';
 
 const api = createApiClient(requireEnv('NEXT_PUBLIC_API_URL', process.env.NEXT_PUBLIC_API_URL));
 

@@ -7,12 +7,14 @@ import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { storeShowTriaged, useStoredShowTriaged } from '@/lib/showTriagedStore';
 import { toggleIds } from '@/lib/selection';
 import { useEscapeClose } from '@/lib/useEscapeClose';
+import { useStaleOnError } from '@/lib/useStaleOnError';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { signInHref } from '@/lib/returnTo';
 import { getInbox, triage, type InboxQuery } from '@/services/inbox';
 import { getRepos } from '@/services/repos';
 import type { InboxItem, InboxPage, InboxShow } from '@/services/types';
 import { useRefreshUntriaged } from '@/services/untriaged';
+import { HeadingAside } from '@/components/HeadingAside';
 import { InboxFilters } from './InboxFilters';
 import { InboxList } from './InboxList';
 import { IssuePanel } from './IssuePanel';
@@ -50,7 +52,6 @@ export function InboxView() {
 
     const [pageNo, setPageNo] = useState(1);
     const [data, setData] = useState<InboxPage | null>(null);
-    const [loadError, setLoadError] = useState<string | null>(null);
     const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
     const [triaging, setTriaging] = useState(false);
     const [triageError, setTriageError] = useState<string | null>(null);
@@ -68,6 +69,7 @@ export function InboxView() {
         () => ({ repoIds, hideBots, show, page: pageNo, includeTriaged: showTriaged }),
         [repoIds, hideBots, show, pageNo, showTriaged],
     );
+    const { loadError, reconnecting, succeeded, failed } = useStaleOnError(query);
 
     // Only the newest request may show its answer, so a slow one never overwrites a later filter.
     const sequence = useRef(0);
@@ -77,12 +79,12 @@ export function InboxView() {
             const page = await getInbox(q);
             if (mine !== sequence.current) return;
             setData(page);
-            setLoadError(null);
+            succeeded();
         } catch (err) {
             if (mine !== sequence.current) return;
-            setLoadError(err instanceof Error ? err.message : 'Could not load the inbox.');
+            failed(err, err instanceof Error ? err.message : 'Could not load the inbox.');
         }
-    }, []);
+    }, [succeeded, failed]);
 
     // Loads now and every 30 s while the tab is visible. A poll leaves the selection alone.
     const poll = useCallback(() => void load(query), [load, query]);
@@ -213,11 +215,13 @@ export function InboxView() {
                     <h1 ref={headingRef} tabIndex={-1} className="text-[28px] font-bold outline-none">
                         Inbox
                     </h1>
-                    {data && (
-                        <div className="text-sm text-gray-600">
-                            {data.untriagedCount} untriaged across {plural(repoTotal, 'repo', 'repos')}
-                        </div>
-                    )}
+                    <HeadingAside reconnecting={reconnecting}>
+                        {data && (
+                            <>
+                                {data.untriagedCount} untriaged across {plural(repoTotal, 'repo', 'repos')}
+                            </>
+                        )}
+                    </HeadingAside>
                 </div>
 
                 <InboxFilters

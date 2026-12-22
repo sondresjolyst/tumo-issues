@@ -110,6 +110,33 @@ test('a closed issue moves to Done within one poll and back when reopened', asyn
     await expect(card(lane(page, 'Done'), 'Plan the next release')).toHaveCount(0);
 });
 
+test('while the API restarts the board keeps its cards and says it is reconnecting', async ({ page, guard }) => {
+    guard.allow(/ERR_CONNECTION_REFUSED/);
+    const boardCall = /\/api\/board(\?|$)/;
+    await page.clock.install();
+    await page.goto('/board');
+    const kept = card(lane(page, 'Inbox'), 'Plan the next release');
+    await expect(kept).toBeVisible();
+    const note = page.getByText('Reconnecting to the server...');
+    await expect(note).toHaveCount(0);
+    const headingTop = async () => (await page.getByRole('heading', { name: 'Board', level: 1 }).boundingBox())!.y;
+    const laneTop = async () => (await lane(page, 'Inbox').boundingBox())!.y;
+    const before = [await headingTop(), await laneTop()];
+
+    await page.route(boardCall, (route) => route.abort('connectionrefused'));
+    await page.clock.fastForward(ONE_POLL);
+    await expect(note).toBeVisible();
+    await expect(kept).toBeVisible();
+    await expect(page.getByText('Could not load the board.')).toHaveCount(0);
+    expect([await headingTop(), await laneTop()]).toEqual(before);
+    await shoot(page, 'board-reconnecting');
+
+    await page.unroute(boardCall);
+    await page.clock.fastForward(ONE_POLL);
+    await expect(note).toHaveCount(0);
+    await expect(kept).toBeVisible();
+});
+
 test('a long lane scrolls inside the window, and the lane row scrolls sideways on screen', async ({ page }) => {
     const now = new Date().toISOString();
     for (let n = 1; n <= 45; n++) {

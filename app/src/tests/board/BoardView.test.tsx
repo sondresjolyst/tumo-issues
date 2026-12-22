@@ -127,4 +127,49 @@ describe('BoardView', () => {
         expect(screen.getByText('1 of 1 PR merged')).toBeInTheDocument();
         expect(screen.getAllByText(/PRs? merged/)).toHaveLength(2);
     });
+
+    describe('while the server is out of reach', () => {
+        const unreachable = () => Object.assign(new Error('Could not load the board.'), { unreachable: true });
+        const after = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+        const note = () => screen.queryByText('Reconnecting to the server...');
+
+        beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+        afterEach(() => vi.useRealTimers());
+
+        it('keeps the cards and shows the note, then refreshes when the server answers', async () => {
+            vi.mocked(getBoard)
+                .mockResolvedValueOnce(start())
+                .mockRejectedValueOnce(unreachable())
+                .mockResolvedValue(board([[card(11), card(12), card(13)], [card(21)], [], []]));
+            render(<BoardView />);
+            await screen.findByText('Issue 11');
+            expect(note()).not.toBeInTheDocument();
+
+            await after(30_000);
+            expect(note()).toBeInTheDocument();
+            expect(screen.getByText('Issue 11')).toBeInTheDocument();
+            expect(screen.queryByText('Could not load the board.')).not.toBeInTheDocument();
+
+            await after(30_000);
+            expect(await screen.findByText('Issue 13')).toBeInTheDocument();
+            expect(note()).not.toBeInTheDocument();
+        });
+
+        it('a first load that fails shows the error', async () => {
+            vi.mocked(getBoard).mockRejectedValue(unreachable());
+            render(<BoardView />);
+            expect(await screen.findByText('Could not load the board.')).toBeInTheDocument();
+            expect(note()).not.toBeInTheDocument();
+        });
+
+        it('a poll the API refuses still shows its error', async () => {
+            vi.mocked(getBoard).mockResolvedValueOnce(start()).mockRejectedValue(new Error('The filter is not valid.'));
+            render(<BoardView />);
+            await screen.findByText('Issue 11');
+
+            await after(30_000);
+            expect(screen.getByText('The filter is not valid.')).toBeInTheDocument();
+            expect(note()).not.toBeInTheDocument();
+        });
+    });
 });

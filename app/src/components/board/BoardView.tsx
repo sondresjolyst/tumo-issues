@@ -23,6 +23,7 @@ import { IssuePanel } from '@/components/inbox/IssuePanel';
 import { actionErrorText, errorCode, PLAN_CONFLICT } from '@/lib/actionErrors';
 import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { useEscapeClose } from '@/lib/useEscapeClose';
+import { useStaleOnError } from '@/lib/useStaleOnError';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { issueFiltersToParams, parseIssueFilters, type IssueFilters } from '@/lib/issueFilters';
 import { signInHref } from '@/lib/returnTo';
@@ -31,6 +32,7 @@ import { getLabels } from '@/services/labels';
 import { getRepos } from '@/services/repos';
 import type { Board, BoardCard as Card } from '@/services/types';
 import type { MultiSelectOption } from '@/components/MultiSelect';
+import { HeadingAside } from '@/components/HeadingAside';
 import { DraggedCard } from './BoardCard';
 import { BoardFilters } from './BoardFilters';
 import { BoardLane, laneDropId } from './BoardLane';
@@ -87,7 +89,7 @@ export function BoardView() {
     const issueParam = Number.isSafeInteger(issueNumber) && issueNumber > 0 ? issueNumber : null;
 
     const [board, setBoard] = useState<Board | null>(null);
-    const [loadError, setLoadError] = useState<string | null>(null);
+    const { loadError, reconnecting, succeeded, failed } = useStaleOnError(filters);
     const [repos, setRepos] = useState<MultiSelectOption<number>[]>([]);
     const [reposLoading, setReposLoading] = useState(true);
     const [labels, setLabels] = useState<MultiSelectOption<string>[]>([]);
@@ -116,12 +118,12 @@ export function BoardView() {
             if (mine !== sequence.current || dragging.current || moving.current > 0) return;
             boardRef.current = next;
             setBoard(next);
-            setLoadError(null);
+            succeeded();
         } catch (err) {
             if (mine !== sequence.current) return;
-            setLoadError(actionErrorText(err, 'Could not load the board.'));
+            failed(err, actionErrorText(err, 'Could not load the board.'));
         }
-    }, []);
+    }, [succeeded, failed]);
 
     // Loads now and every 30 s while the tab is visible, never during a drag.
     const poll = useCallback(() => {
@@ -275,11 +277,13 @@ export function BoardView() {
                 <h1 ref={headingRef} tabIndex={-1} className="text-[28px] font-bold outline-none">
                     Board
                 </h1>
-                {board && (
-                    <div className="text-sm text-gray-600">
-                        {plural(board.openCount, 'open issue', 'open issues')} across {plural(board.repoCount, 'repo', 'repos')}
-                    </div>
-                )}
+                <HeadingAside reconnecting={reconnecting}>
+                    {board && (
+                        <>
+                            {plural(board.openCount, 'open issue', 'open issues')} across {plural(board.repoCount, 'repo', 'repos')}
+                        </>
+                    )}
+                </HeadingAside>
             </div>
 
             <BoardFilters
