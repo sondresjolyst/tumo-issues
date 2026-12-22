@@ -90,6 +90,8 @@ export function ConditionRows({ draft, onChange, repos, labels, lockedBy }: Cond
                     <MultiSelect
                         label="Repos"
                         hideLabel
+                        disabled={locked}
+                        describedBy={lockedBy}
                         options={repos}
                         selected={draft.repositoryIds}
                         onChange={(ids) => onChange({ ...draft, repositoryIds: ids })}
@@ -101,6 +103,8 @@ export function ConditionRows({ draft, onChange, repos, labels, lockedBy }: Cond
                     <MultiSelect
                         label="Labels"
                         hideLabel
+                        disabled={locked}
+                        describedBy={lockedBy}
                         options={labelOptions}
                         selected={draft.labels}
                         onChange={(names) => onChange({ ...draft, labels: names })}

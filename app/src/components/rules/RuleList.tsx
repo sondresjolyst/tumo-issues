@@ -16,10 +16,12 @@ interface RuleListProps {
     selectedId: number | null;
     onSelect: (id: number) => void;
     onToggle: (rule: Rule, enabled: boolean) => void;
+    /** Rules whose switch is being saved. Their switch waits for the answer. */
+    switching: ReadonlySet<number>;
 }
 
 /** One row per rule, with its switch. */
-export function RuleList({ rules, selectedId, onSelect, onToggle }: RuleListProps) {
+export function RuleList({ rules, selectedId, onSelect, onToggle, switching }: RuleListProps) {
     return (
         <ul aria-label="Rules" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
             {rules.map((rule) => {
@@ -33,7 +35,7 @@ export function RuleList({ rules, selectedId, onSelect, onToggle }: RuleListProp
                             <span className={`block text-sm font-semibold wrap-anywhere ${rule.enabled ? 'text-gray-900' : 'text-gray-700'}`}>{rule.name}</span>
                             <span className="mt-0.5 block text-xs text-gray-600">{ruleLine(rule)}</span>
                         </button>
-                        <Toggle aria-label={rule.name} checked={rule.enabled} onChange={(on) => onToggle(rule, on)} />
+                        <Toggle aria-label={rule.name} checked={rule.enabled} disabled={switching.has(rule.id)} onChange={(on) => onToggle(rule, on)} />
                     </li>
                 );
             })}

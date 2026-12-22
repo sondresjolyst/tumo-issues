@@ -126,8 +126,11 @@ export function SavedReplySettings() {
     const [deleteError, setDeleteError] = useState<string | null>(null);
     // Saved reply id to the name of a rule that posts it.
     const [inRule, setInRule] = useState<ReadonlyMap<number, string>>(new Map());
+    // The rows wait for the rules too, so a reason never appears under a row already on screen.
+    const [rulesSettled, setRulesSettled] = useState(false);
     const openFormId = useId();
     const formOpen = editing !== null;
+    const shown = rulesSettled ? replies : null;
 
     useEffect(() => {
         let active = true;
@@ -145,8 +148,9 @@ export function SavedReplySettings() {
                         if (action.kind === 'PostSavedReply' && action.savedReplyId !== null && !used.has(action.savedReplyId))
                             used.set(action.savedReplyId, rule.name);
                 setInRule(used);
+                setRulesSettled(true);
             },
-            () => {},
+            () => active && setRulesSettled(true),
         );
         return () => {
             active = false;
@@ -201,14 +205,14 @@ export function SavedReplySettings() {
                 </p>
             </div>
             {error && <Alert variant="error">{error}</Alert>}
-            {!replies && !error && <p className="text-sm text-gray-600">Loading...</p>}
+            {!shown && !error && <p className="text-sm text-gray-600">Loading...</p>}
             {editing === 'new' && <ReplyForm reply={null} onSaved={saved} onCancel={() => setEditing(null)} />}
-            {replies && replies.length === 0 && editing !== 'new' && (
+            {shown && shown.length === 0 && editing !== 'new' && (
                 <p className="rounded-xl border border-gray-200 bg-white px-4 py-6 text-sm text-gray-600">No saved replies yet.</p>
             )}
-            {replies && replies.length > 0 && (
+            {shown && shown.length > 0 && (
                 <ul aria-label="Saved replies" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-                    {replies.map((r) =>
+                    {shown.map((r) =>
                         editing === r.id ? (
                             <li key={r.id} aria-label={r.title} className="border-b border-gray-100 last:border-b-0">
                                 <ReplyForm reply={r} onSaved={saved} onCancel={() => setEditing(null)} />

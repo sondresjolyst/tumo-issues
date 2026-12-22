@@ -9,6 +9,7 @@ import { useRunnerStatus } from '@/services/runnerStatus';
 import { getSavedReplies } from '@/services/savedReplies';
 import type { RuleRun } from '@/services/types';
 import { columns } from '../inbox/fixtures';
+import { stubDialog } from '../settings/dialog';
 import { builtIn, customerRule } from './fixtures';
 
 vi.mock('@/services/rules', () => ({
@@ -29,6 +30,8 @@ const runnerStatus = (waitingForSignIn: number) => ({ status: { waitingForSignIn
 const BUILT_IN_REASON = 'Built-in rules cannot be changed';
 
 describe('RulesView', () => {
+    beforeAll(stubDialog);
+
     beforeEach(() => {
         vi.mocked(getRules).mockReset().mockResolvedValue([builtIn, customerRule]);
         vi.mocked(getRuleRuns).mockReset().mockResolvedValue([]);
@@ -62,6 +65,35 @@ describe('RulesView', () => {
         await user.click(toggle);
         expect(setRuleEnabled).toHaveBeenCalledWith(1, false);
         expect(toggle).toHaveAttribute('aria-checked', 'false');
+    });
+
+    it('a second click during a pending switch sends nothing', async () => {
+        const user = userEvent.setup();
+        vi.mocked(setRuleEnabled).mockReturnValue(new Promise(() => {}));
+        render(<RulesView />);
+        const toggle = await screen.findByRole('switch', { name: 'Label customer issues' });
+        await user.click(toggle);
+        await user.click(toggle);
+        expect(setRuleEnabled).toHaveBeenCalledTimes(1);
+        expect(setRuleEnabled).toHaveBeenCalledWith(2, false);
+        expect(toggle).toHaveAttribute('aria-checked', 'false');
+        expect(toggle).toBeDisabled();
+    });
+
+    it('unsaved changes ask before another rule opens', async () => {
+        const user = userEvent.setup();
+        render(<RulesView />);
+        await user.click(await screen.findByRole('button', { name: /Label customer issues/ }));
+        const name = within(screen.getByRole('region', { name: 'Edit rule' })).getByRole('textbox', { name: 'Name' });
+        await user.type(name, ' now');
+        await user.click(screen.getByRole('button', { name: /Close when all linked PRs merge/ }));
+
+        const dialog = screen.getByRole('dialog', { name: 'Discard changes?' });
+        expect(name).toHaveValue('Label customer issues now');
+        await user.click(within(dialog).getByRole('button', { name: 'Discard changes' }));
+        expect(within(screen.getByRole('region', { name: 'Edit rule' })).getByRole('textbox', { name: 'Name' })).toHaveValue(
+            'Close when all linked PRs merge',
+        );
     });
 
     it('waiting actions show a notice with sign-in', async () => {

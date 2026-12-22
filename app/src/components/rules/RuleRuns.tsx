@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Alert } from '@sjolystinnovation/app-kit/ui';
 import { codeText } from '@/lib/actionErrors';
 import { ageAgo } from '@/lib/time';
@@ -51,6 +51,7 @@ export function stepText(step: RuleRunStep): string {
 export function RuleRuns({ ruleId }: { ruleId: number }) {
     const [runs, setRuns] = useState<RuleRun[] | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const headingId = useId();
 
     useEffect(() => {
         let active = true;
@@ -64,8 +65,8 @@ export function RuleRuns({ ruleId }: { ruleId: number }) {
     }, [ruleId]);
 
     return (
-        <section aria-labelledby="rule-runs" className="flex flex-col gap-2">
-            <h2 id="rule-runs" className={sectionHeadingClass}>
+        <section aria-labelledby={headingId} className="flex flex-col gap-2">
+            <h2 id={headingId} className={sectionHeadingClass}>
                 Recent runs
             </h2>
             {error && <Alert variant="error">{error}</Alert>}

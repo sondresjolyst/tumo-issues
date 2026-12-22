@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { ConfirmDialog } from '@sjolystinnovation/app-kit/ui';
 import { Alert } from '@sjolystinnovation/app-kit/ui';
 import { primaryButtonClass } from '@/components/settings/classes';
 import { actionErrorText } from '@/lib/actionErrors';
@@ -31,6 +32,11 @@ export function RulesView() {
     const [options, setOptions] = useState<RuleOptions>(noOptions);
     // Bumped by Cancel, so the editor starts over from the saved rule.
     const [resets, setResets] = useState(0);
+    const [dirty, setDirty] = useState(false);
+    // The rule or new form to open once unsaved changes are discarded.
+    const [asking, setAsking] = useState<number | 'new' | null>(null);
+    // Rules whose switch is being saved, so a second click cannot overtake the first.
+    const [switching, setSwitching] = useState<ReadonlySet<number>>(new Set());
     const editorRef = useRef<HTMLElement>(null);
     const listRef = useRef<HTMLElement>(null);
     const { status } = useRunnerStatus();
@@ -58,8 +64,9 @@ export function RulesView() {
         };
     }, []);
 
-    const pick = (next: number | 'new') => {
+    const open = (next: number | 'new') => {
         setSelected(next);
+        setDirty(false);
         // On a narrow screen the editor sits below the list, so it scrolls into view.
         requestAnimationFrame(() => {
             const editor = editorRef.current;
@@ -68,15 +75,29 @@ export function RulesView() {
         });
     };
 
+    const pick = (next: number | 'new') => {
+        if (next === selected) return;
+        if (dirty) setAsking(next);
+        else open(next);
+    };
+
     const toggle = async (rule: Rule, enabled: boolean) => {
+        if (switching.has(rule.id)) return;
         const flip = (on: boolean) => setRules((list) => list?.map((r) => (r.id === rule.id ? { ...r, enabled: on } : r)) ?? null);
         flip(enabled);
         setToggleError(null);
+        setSwitching((s) => new Set(s).add(rule.id));
         try {
             await setRuleEnabled(rule.id, enabled);
         } catch (err) {
             flip(!enabled);
             setToggleError(actionErrorText(err, 'Could not switch the rule.'));
+        } finally {
+            setSwitching((s) => {
+                const rest = new Set(s);
+                rest.delete(rule.id);
+                return rest;
+            });
         }
     };
 
@@ -89,6 +110,7 @@ export function RulesView() {
         const rest = (rules ?? []).filter((r) => r.id !== id);
         setRules(rest);
         setSelected(rest[0]?.id ?? null);
+        setDirty(false);
     };
 
     const current = typeof selected === 'number' ? (rules?.find((r) => r.id === selected) ?? null) : null;
@@ -111,7 +133,9 @@ export function RulesView() {
                     <p className="rounded-xl border border-gray-200 bg-white px-4 py-6 text-sm text-gray-600">No rules yet.</p>
                 )}
                 {rules && rules.length > 0 && (
-                    <RuleList rules={rules} selectedId={typeof selected === 'number' ? selected : null} onSelect={pick} onToggle={(r, on) => void toggle(r, on)} />
+                    <RuleList rules={rules} selectedId={typeof selected === 'number' ? selected : null} onSelect={pick} onToggle={(r, on) => void toggle(r, on)}
+                        switching={switching}
+                    />
                 )}
             </section>
             {editing && (
@@ -130,9 +154,22 @@ export function RulesView() {
                             setSelected(current?.id ?? rules?.[0]?.id ?? null);
                             setResets((n) => n + 1);
                         }}
+                        onDirtyChange={setDirty}
                     />
                     {current && <RuleRuns key={current.id} ruleId={current.id} />}
                 </section>
+            )}
+            {asking !== null && (
+                <ConfirmDialog
+                    title="Discard changes?"
+                    message="The changes to this rule are not saved."
+                    confirmLabel="Discard changes"
+                    onConfirm={() => {
+                        open(asking);
+                        setAsking(null);
+                    }}
+                    onClose={() => setAsking(null)}
+                />
             )}
         </div>
     );

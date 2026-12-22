@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import { Alert, ConfirmDialog } from '@sjolystinnovation/app-kit/ui';
 import type { MultiSelectOption } from '@/components/MultiSelect';
 import { primaryButtonClass, smallButtonClass } from '@/components/settings/classes';
@@ -110,10 +110,12 @@ export interface RuleEditorProps {
     onSaved: (rule: Rule) => void;
     onDeleted: (id: number) => void;
     onCancel: () => void;
+    /** Called when the form starts or stops differing from the saved rule. */
+    onDirtyChange?: (dirty: boolean) => void;
 }
 
 /** The name, trigger, conditions and actions of one rule. A built-in rule shows them all disabled. */
-export function RuleEditor({ rule, options, onSaved, onDeleted, onCancel }: RuleEditorProps) {
+export function RuleEditor({ rule, options, onSaved, onDeleted, onCancel, onDirtyChange }: RuleEditorProps) {
     const [draft, setDraft] = useState(() => toDraft(rule));
     const [nameError, setNameError] = useState<string>();
     const [actionsError, setActionsError] = useState<string | null>(null);
@@ -129,6 +131,11 @@ export function RuleEditor({ rule, options, onSaved, onDeleted, onCancel }: Rule
     const nameErrorId = useId();
     const lockedBy = rule?.isBuiltIn ? lockId : undefined;
     const locked = lockedBy !== undefined;
+
+    // Compared as requests, so a value the save would drop anyway does not count as a change.
+    const savedRequest = useMemo(() => JSON.stringify(toRequest(toDraft(rule), true)), [rule]);
+    const dirty = !locked && JSON.stringify(toRequest(draft, true)) !== savedRequest;
+    useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
 
     const change = (next: Partial<Draft>) => {
         setDraft((d) => ({ ...d, ...next }));

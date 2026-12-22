@@ -193,6 +193,8 @@ export function ColumnSettings() {
     const [deleting, setDeleting] = useState<BoardColumn | null>(null);
     // Column id to the name of a rule that moves cards there.
     const [inRule, setInRule] = useState<ReadonlyMap<number, string>>(new Map());
+    // The rows wait for the rules too, so a reason never appears under a row already on screen.
+    const [rulesSettled, setRulesSettled] = useState(false);
     const [newName, setNewName] = useState('');
     const [addError, setAddError] = useState<string | null>(null);
     const listRef = useRef<HTMLUListElement>(null);
@@ -224,8 +226,9 @@ export function ColumnSettings() {
                     for (const action of rule.actions)
                         if (action.kind === 'MoveToColumn' && action.columnId !== null && !used.has(action.columnId)) used.set(action.columnId, rule.name);
                 setInRule(used);
+                setRulesSettled(true);
             },
-            () => {},
+            () => active && setRulesSettled(true),
         );
         return () => {
             active = false;
@@ -303,8 +306,8 @@ export function ColumnSettings() {
                 Board columns
             </h2>
             {error && <Alert variant="error">{error}</Alert>}
-            {!columns && !error && <p className="text-sm text-gray-600">Loading...</p>}
-            {columns && (
+            {(!columns || !rulesSettled) && !error && <p className="text-sm text-gray-600">Loading...</p>}
+            {columns && rulesSettled && (
                 <>
                     <ul ref={listRef} aria-label="Columns" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
                         {columns.map((c, i) => (
