@@ -61,6 +61,7 @@ const refreshRunner = vi.fn();
 
 describe('IssueListView', () => {
     beforeEach(() => {
+        sessionStorage.clear();
         nav.set('');
         vi.mocked(listIssues).mockReset().mockResolvedValue(list([row(1), row(2), row(3)]));
         vi.mocked(runBulk).mockReset();
@@ -191,6 +192,87 @@ describe('IssueListView', () => {
         expect(screen.queryByTitle(/Closing/)).toBeNull();
         expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled();
         expect(refreshRunner).toHaveBeenCalledTimes(2);
+    });
+
+    it('a run left mid-way shows its final results on return', async () => {
+        vi.mocked(runBulk).mockResolvedValue(bulkRun(9, [item(1, 'Pending'), item(2, 'Pending'), item(3, 'Pending')]));
+        vi.mocked(getBulkRun).mockResolvedValue(bulkRun(9, [item(1, 'Done'), item(2, 'Pending'), item(3, 'Pending')]));
+        const user = userEvent.setup();
+        const first = render(<IssueListView />);
+        await screen.findByText('Issue 1');
+        await user.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+        await user.click(screen.getByRole('button', { name: 'Close' }));
+        expect(await screen.findByTitle('Closing: 1 of 3')).toBeInTheDocument();
+
+        // The owner goes to another page, and the run ends meanwhile.
+        first.unmount();
+        vi.mocked(getBulkRun).mockResolvedValue(bulkRun(9, [item(1, 'Done'), item(2, 'Failed', 'githubForbidden'), item(3, 'Done')]));
+        render(<IssueListView />);
+
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Done for 2 of 3 issues.'));
+        expect(within(screen.getByRole('alert')).getByRole('listitem')).toHaveTextContent(
+            'garge-app #202: GitHub does not allow this for your account.',
+        );
+        expect(screen.queryByTitle(/Closing/)).toBeNull();
+        expect(getBulkRun).toHaveBeenLastCalledWith(9);
+    });
+
+    it('a run still going on return shows its progress again', async () => {
+        vi.mocked(runBulk).mockResolvedValue(bulkRun(9, [item(1, 'Pending'), item(2, 'Pending'), item(3, 'Pending')]));
+        vi.mocked(getBulkRun).mockResolvedValue(bulkRun(9, [item(1, 'Done'), item(2, 'Pending'), item(3, 'Pending')]));
+        const user = userEvent.setup();
+        const first = render(<IssueListView />);
+        await screen.findByText('Issue 1');
+        await user.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+        await user.click(screen.getByRole('button', { name: 'Close' }));
+        await screen.findByTitle('Closing: 1 of 3');
+
+        first.unmount();
+        vi.mocked(getBulkRun).mockResolvedValue(bulkRun(9, [item(1, 'Done'), item(2, 'Done'), item(3, 'Pending')]));
+        render(<IssueListView />);
+
+        expect(await screen.findByTitle('Closing: 2 of 3')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+    });
+
+    it('a dismissed run does not show again on return', async () => {
+        vi.mocked(runBulk).mockResolvedValue(bulkRun(9, [item(1, 'Done'), item(2, 'Done'), item(3, 'Done')]));
+        const user = userEvent.setup();
+        const first = render(<IssueListView />);
+        await screen.findByText('Issue 1');
+        await user.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+        await user.click(screen.getByRole('button', { name: 'Close' }));
+        await user.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Dismiss' }));
+
+        first.unmount();
+        render(<IssueListView />);
+        await screen.findByText('Issue 1');
+
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(getBulkRun).not.toHaveBeenCalled();
+    });
+
+    it('a kept run that is gone is forgotten', async () => {
+        vi.mocked(runBulk).mockResolvedValue(bulkRun(9, [item(1, 'Pending'), item(2, 'Pending'), item(3, 'Pending')]));
+        vi.mocked(getBulkRun).mockResolvedValue(bulkRun(9, [item(1, 'Done'), item(2, 'Pending'), item(3, 'Pending')]));
+        const user = userEvent.setup();
+        const first = render(<IssueListView />);
+        await screen.findByText('Issue 1');
+        await user.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+        await user.click(screen.getByRole('button', { name: 'Close' }));
+        await screen.findByTitle('Closing: 1 of 3');
+        first.unmount();
+
+        // The run was pruned before the owner came back.
+        vi.mocked(getBulkRun).mockResolvedValue(null);
+        const second = render(<IssueListView />);
+        expect(await screen.findByText('The bulk action is gone, so its progress no longer shows here.')).toBeInTheDocument();
+        second.unmount();
+        vi.mocked(getBulkRun).mockClear();
+        render(<IssueListView />);
+        await screen.findByText('Issue 1');
+
+        expect(getBulkRun).not.toHaveBeenCalled();
     });
 
     it('moves only the open issues unless the target is the Done column', async () => {

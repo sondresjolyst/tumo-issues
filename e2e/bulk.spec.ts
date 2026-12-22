@@ -152,7 +152,9 @@ test('a slow bulk close runs in the background with live progress, also on anoth
     const onBoard = await countsUntilGone(sidebarLine);
     expect(onBoard.length, `counts seen in the sidebar: ${onBoard.join(', ')}`).toBeGreaterThanOrEqual(2);
 
+    // Back on the list the run's final results show.
     await page.goto('/issues?repos=503');
+    await result(page, 'Done for 10 of 10 issues.');
     await expect(page.getByRole('checkbox', { name: 'Select gamma #21' })).toBeVisible();
     for (const name of batch(11)) await expect(page.getByRole('checkbox', { name: `Select ${name}`, exact: true })).toHaveCount(0);
     const closes = (await recordedWrites()).slice(before).map((w) => `${w.method} ${w.path}`);

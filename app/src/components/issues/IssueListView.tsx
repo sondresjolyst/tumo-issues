@@ -8,6 +8,7 @@ import { IssuePanel } from '@/components/inbox/IssuePanel';
 import type { MultiSelectOption } from '@/components/MultiSelect';
 import { GITHUB_SIGN_IN_NEEDED } from '@/lib/actionErrors';
 import { formatBulkProgress } from '@/lib/bulkProgress';
+import { readBulkRun, storeBulkRun, type StoredBulkRun } from '@/lib/bulkRunStore';
 import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { toggleIds } from '@/lib/selection';
 import { useBulkRunFollow } from '@/lib/useBulkRunFollow';
@@ -116,6 +117,11 @@ export function IssueListView() {
     const [running, setRunning] = useState(false);
     const [results, setResults] = useState<NamedBulkResult[] | null>(null);
     const [pageRun, setPageRun] = useState<PageRun | null>(null);
+    // The run shown when the owner left the page is followed again until its first answer says whether it still
+    // runs, and its results show again, the final ones once it has ended.
+    const [kept] = useState(() => (typeof window === 'undefined' ? null : readBulkRun()));
+    const [restoredId, setRestoredId] = useState(kept?.runId ?? null);
+    const restored = useRef<StoredBulkRun | null>(kept);
     const [runError, setRunError] = useState<string | null>(null);
     const [githubSignInNeeded, setGithubSignInNeeded] = useState(false);
 
@@ -151,7 +157,7 @@ export function IssueListView() {
     useVisiblePolling(poll, POLL_MS);
 
     // The run whose results show, so a run that finishes after a later action leaves that action's results alone.
-    const shown = useRef<ShownRun | null>(null);
+    const shown = useRef<ShownRun | null>(kept && { runId: kept.runId, rows: kept.rows });
     const latestQuery = useRef(query);
     useEffect(() => {
         latestQuery.current = query;
@@ -169,9 +175,11 @@ export function IssueListView() {
     );
 
     // Follows the page's GitHub run until no issue is pending, and reloads the list as issues finish.
-    const runId = pageRun?.id ?? null;
+    const runId = pageRun?.id ?? restoredId;
     const endRun = () => {
         setPageRun(null);
+        setRestoredId(null);
+        restored.current = null;
         // The sidebar drops the run now instead of at its next poll.
         refreshRunner();
     };
@@ -184,11 +192,19 @@ export function IssueListView() {
                 endRun();
                 if (named) keepMissed(named);
             } else {
-                setPageRun((current) => (current?.id === answer.id ? { ...current, finished: answer.finished } : current));
+                const back = restored.current?.runId === answer.id ? restored.current : null;
+                setPageRun((current) =>
+                    current?.id === answer.id
+                        ? { ...current, finished: answer.finished }
+                        : back
+                          ? { id: back.runId, action: back.action, label: back.label, total: back.total, finished: answer.finished }
+                          : current,
+                );
             }
             void load(latestQuery.current);
         },
         onLost: (error) => {
+            if (error === null && readBulkRun()?.runId === runId) storeBulkRun(null);
             endRun();
             setRunError(error ? 'Could not load the progress of the bulk action.' : 'The bulk action is gone, so its progress no longer shows here.');
             void load(latestQuery.current);
@@ -277,6 +293,9 @@ export function IssueListView() {
 
         const mine: ShownRun = { runId: null, rows: chosen.map((r) => ({ id: r.id, name: rowName(r), leftOut: leaveOut(r) })) };
         shown.current = mine;
+        // A run kept from an earlier visit gives way to the new one.
+        restored.current = null;
+        setRestoredId(null);
 
         setRunning(true);
         setResults(null);
@@ -289,14 +308,16 @@ export function IssueListView() {
         // A GitHub action runs in the background. The page follows it, and the sidebar learns of it at once.
         if (answer?.id != null) {
             refreshRunner();
+            const label = action.kind === 'addLabel' || action.kind === 'removeLabel' ? action.label : null;
+            storeBulkRun({ runId: answer.id, action: action.kind, label, total: answer.total, rows: mine.rows });
             if (answer.finished < answer.total) {
-                const label = action.kind === 'addLabel' || action.kind === 'removeLabel' ? action.label : null;
                 setPageRun({ id: answer.id, action: action.kind, label, total: answer.total, finished: answer.finished });
                 setRunning(false);
                 return;
             }
         }
 
+        if (answer?.id == null) storeBulkRun(null);
         keepMissed(named);
         if (action.kind === 'triage') refreshUntriaged();
         await load(query);
@@ -306,6 +327,7 @@ export function IssueListView() {
     const dismissResults = () => {
         // A dismissed run no longer shows its results or changes the selection when it ends.
         shown.current = null;
+        storeBulkRun(null);
         setResults(null);
     };
 
