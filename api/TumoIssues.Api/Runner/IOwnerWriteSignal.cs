@@ -5,11 +5,3 @@ public interface IOwnerWriteSignal
 {
     void Wake();
 }
-
-/// <summary>Stands in until the runner exists, so the callers can wake it already.</summary>
-public sealed class IdleOwnerWriteSignal : IOwnerWriteSignal
-{
-    public void Wake()
-    {
-    }
-}

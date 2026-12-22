@@ -37,10 +37,13 @@ public interface IActingUser
     string? UserId { get; }
 }
 
-/// <summary>The signed-in user of the current request.</summary>
-public sealed class RequestActingUser(IHttpContextAccessor accessor) : IActingUser
+/// <summary>The signed-in user of the current request, or the user a background job set in <see cref="Override"/>.</summary>
+public sealed class ActingUser(IHttpContextAccessor accessor) : IActingUser
 {
-    public string? UserId => accessor.HttpContext?.User.GetUserId();
+    /// <summary>The user a background job acts for. It wins over the request's user.</summary>
+    public string? Override { get; set; }
+
+    public string? UserId => Override ?? accessor.HttpContext?.User.GetUserId();
 }
 
 public sealed class GitHubSignInNeededException(string message) : Exception(message);

@@ -44,7 +44,9 @@ builder.Services.AddScoped<IssueWriter>();
 builder.Services.AddScoped<RuleEvents>();
 builder.Services.AddScoped<CloseRule>();
 builder.Services.AddScoped<RuleEngine>();
-builder.Services.AddSingleton<IOwnerWriteSignal, IdleOwnerWriteSignal>();
+builder.Services.AddSingleton<OwnerWriteRunner>();
+builder.Services.AddSingleton<IOwnerWriteSignal>(sp => sp.GetRequiredService<OwnerWriteRunner>());
+builder.Services.AddHostedService<OwnerWriteService>();
 builder.Services.AddOptions<SyncOptions>()
     .Bind(builder.Configuration.GetSection("Sync"))
     .Validate(o => o.Interval > TimeSpan.Zero, "Sync:Interval must be longer than zero.")
@@ -110,7 +112,8 @@ app.MapAppKitAuth<User, AppDbContext>(configure: o =>
         o.IsActive = IsActive;
         o.PasswordSignIn = false;
     })
-    .MapAppKitExternalSignIn<User, AppDbContext>();
+    .MapAppKitExternalSignIn<User, AppDbContext>()
+    .AddEndpointFilter<SignInWakeFilter>();
 app.MapAppKitHealthChecks();
 
 await app.RunAsync();

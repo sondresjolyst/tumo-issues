@@ -1,0 +1,334 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using TumoIssues.Api.GitHub;
+using TumoIssues.Api.Models;
+using TumoIssues.Api.Tests.Fakes;
+using TumoIssues.Api.Tests.Infrastructure;
+using Xunit;
+
+namespace TumoIssues.Api.Tests.Runner;
+
+public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<ApiFactory>, IAsyncLifetime
+{
+    private const string RepoPath = "/repos/owner/repo-r/issues";
+    private const string OwnerAuthorization = "Bearer gho_fake_access";
+    private static readonly Repository Repo = ReadSeed.Repo(830001, "repo-r");
+    private static readonly DateTimeOffset T0 = ReadSeed.T0;
+
+    private readonly ReadSeed _seed = new(factory);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        factory.GitHub.Reset();
+        factory.Clock.Now = null;
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync(
+            "TRUNCATE \"Repositories\", \"Issues\", \"Comments\", \"InboxEntries\", \"PlanItems\", \"SyncStates\", \"WebhookDeliveries\", "
+            + "\"RuleRuns\", \"OwnerWrites\", \"SavedReplies\" CASCADE; DELETE FROM \"Rules\" WHERE NOT \"IsBuiltIn\"",
+            Ct));
+        if (!await _seed.WithDbAsync(db => db.UserTokens.AnyAsync(t => t.LoginProvider == "GitHub", Ct)))
+            await SignInAsync();
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    private async Task SignInAsync()
+    {
+        using var client = factory.CreateClient();
+        var response = await client.PostAsJsonAsync("/api/auth/external/github", ApiFactory.SignInBody(), Ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    private Task<int> RemoveGitHubTokensAsync() =>
+        _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("DELETE FROM \"AspNetUserTokens\" WHERE \"LoginProvider\" = 'GitHub'", Ct));
+
+    /// <summary>Stores the repository and the issues, and gives the fake GitHub the same issues.</summary>
+    private async Task SeedAsync(params Issue[] issues)
+    {
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.Add(Repo);
+            db.Issues.AddRange(issues);
+        });
+        factory.GitHub.Issues[Repo.FullName] = [.. issues.Select(i => GitHubIssue(i, i.State == IssueState.Closed ? "closed" : "open", i.UpdatedAt))];
+    }
+
+    private static Issue SeedIssue(int number, Action<Issue>? edit = null) => ReadSeed.Issue(Repo, number, edit: edit);
+
+    private static GhIssue GitHubIssue(Issue issue, string state, DateTimeOffset updated) => new(
+        issue.Id, issue.Number, issue.Title, issue.Body, state, state == "closed" ? "completed" : null,
+        new GhUser(issue.AuthorId, issue.AuthorLogin, "User"), [.. issue.Labels.Select(l => new GhLabel(l.Name, l.Color))], null,
+        issue.CreatedAt, updated, state == "closed" ? updated : null, issue.HtmlUrl);
+
+    private static OwnerWrite Write(OwnerWriteKind kind, long issueId, string? value, OwnerWriteStatus status = OwnerWriteStatus.Queued) => new()
+    {
+        Kind = kind,
+        IssueId = issueId,
+        Value = value,
+        Status = status,
+        CreatedAt = T0.AddMinutes(-5),
+        NotBefore = T0.AddMinutes(-5),
+    };
+
+    private async Task<OwnerWrite[]> QueueAsync(params OwnerWrite[] writes)
+    {
+        await _seed.SaveAsync(db => db.OwnerWrites.AddRange(writes));
+        return writes;
+    }
+
+    private Task<List<OwnerWrite>> WritesAsync() =>
+        _seed.WithDbAsync(db => db.OwnerWrites.AsNoTracking().OrderBy(w => w.Id).ToListAsync(Ct));
+
+    private Task<List<RuleRun>> RunsAsync() => _seed.WithDbAsync(db => db.RuleRuns.AsNoTracking().ToListAsync(Ct));
+
+    private List<RecordedRequest> RepoRequests() =>
+        [.. factory.GitHub.Requests.Where(r => r.Path.StartsWith("/repos/", StringComparison.Ordinal))];
+
+    private Task<Rule> AddRuleAsync(string triggerLabel, string addLabel) => _seed.WithDbAsync(async db =>
+    {
+        var rule = new Rule
+        {
+            Name = "Rule " + Guid.NewGuid().ToString("N"),
+            Enabled = true,
+            Trigger = RuleTrigger.LabelAdded,
+            TriggerLabel = triggerLabel,
+            Conditions = new RuleConditions(),
+            Actions = [new RuleAction { Kind = RuleActionKind.AddLabel, Label = addLabel }],
+        };
+        db.Rules.Add(rule);
+        await db.SaveChangesAsync(Ct);
+        return rule;
+    });
+
+    [Fact]
+    public async Task Runner_writes_queued_rows_in_order_as_the_owner()
+    {
+        var one = SeedIssue(1);
+        var two = SeedIssue(2);
+        await SeedAsync(one, two);
+        await QueueAsync(
+            Write(OwnerWriteKind.AddLabel, one.Id, "bug"),
+            Write(OwnerWriteKind.AddLabel, two.Id, "customer"),
+            Write(OwnerWriteKind.AddLabel, one.Id, "customer"));
+
+        Assert.Equal(3, await factory.DrainAsync());
+
+        var requests = RepoRequests();
+        Assert.Equal([$"{RepoPath}/1/labels", $"{RepoPath}/2/labels", $"{RepoPath}/1/labels"], requests.Select(r => r.Path));
+        Assert.All(requests, r => Assert.Equal(OwnerAuthorization, r.Authorization));
+        Assert.All(await WritesAsync(), w => Assert.Equal((OwnerWriteStatus.Done, true), (w.Status, w.FinishedAt is not null)));
+        var labels = await _seed.WithDbAsync(db => db.Issues.OrderBy(i => i.Number).Select(i => i.Labels.Select(l => l.Name).ToList()).ToListAsync(Ct));
+        Assert.Equal([["bug", "customer"], ["customer"]], labels);
+    }
+
+    [Fact]
+    public async Task Missing_token_parks_rule_writes_until_sign_in()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await RemoveGitHubTokensAsync();
+        await QueueAsync(
+            Write(OwnerWriteKind.AddLabel, issue.Id, "a"),
+            Write(OwnerWriteKind.AddLabel, issue.Id, "b"),
+            Write(OwnerWriteKind.AddLabel, issue.Id, "c"));
+
+        await factory.DrainAsync();
+
+        Assert.Empty(RepoRequests());
+        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Waiting, w.Status));
+
+        await SignInAsync();
+        await factory.DrainAsync();
+
+        Assert.Equal(3, RepoRequests().Count);
+        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
+    }
+
+    [Fact]
+    public async Task Tick_requeues_waiting_rows_when_a_token_is_back()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(
+            Write(OwnerWriteKind.AddLabel, issue.Id, "a", OwnerWriteStatus.Waiting),
+            Write(OwnerWriteKind.AddLabel, issue.Id, "b", OwnerWriteStatus.Waiting),
+            Write(OwnerWriteKind.AddLabel, issue.Id, "c", OwnerWriteStatus.Waiting));
+        // A stored token GitHub refuses, as after a revoke, costs one request per tick and parks the rows again.
+        var refused = true;
+        factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/labels", r => refused
+            ? FakeGitHub.Json(new { message = "Bad credentials" }, HttpStatusCode.Unauthorized)
+            : FakeGitHub.Json(new[] { new GhLabel(JsonNode.Parse(r.Body)!["labels"]![0]!.GetValue<string>(), "ededed") }));
+
+        await factory.Runner.TickAsync(Ct);
+
+        Assert.Single(RepoRequests());
+        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Waiting, w.Status));
+
+        refused = false;
+        await factory.Runner.TickAsync(Ct);
+
+        Assert.Equal([OwnerWriteStatus.Done, OwnerWriteStatus.Queued, OwnerWriteStatus.Queued], (await WritesAsync()).Select(w => w.Status));
+        await factory.DrainAsync();
+        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
+        Assert.Equal(4, RepoRequests().Count);
+    }
+
+    [Fact]
+    public async Task Rate_limit_delays_rule_writes_and_gives_up_after_five_tries()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        var now = T0;
+        factory.Clock.Now = now;
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"));
+        factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/labels", _ =>
+        {
+            var response = FakeGitHub.Json(new { message = "slow down" }, HttpStatusCode.TooManyRequests);
+            response.Headers.Add("Retry-After", "60");
+            return response;
+        });
+
+        await factory.DrainAsync();
+
+        var write = Assert.Single(await WritesAsync());
+        Assert.Equal((OwnerWriteStatus.Queued, now.AddSeconds(60), 1), (write.Status, write.NotBefore, write.Attempts));
+        await factory.DrainAsync();
+        Assert.Single(RepoRequests());
+
+        for (var i = 0; i < 4; i++)
+        {
+            now = now.AddSeconds(60);
+            factory.Clock.Now = now;
+            await factory.DrainAsync();
+        }
+
+        write = Assert.Single(await WritesAsync());
+        Assert.Equal((OwnerWriteStatus.Failed, GitHubErrors.Unavailable, 5), (write.Status, write.Code, write.Attempts));
+        Assert.Equal(5, RepoRequests().Count);
+    }
+
+    [Fact]
+    public async Task Stale_pending_write_checks_the_stored_issue_first()
+    {
+        var labelled = SeedIssue(1, i => i.Labels = [new IssueLabel { Name = "bug", Color = "ededed" }]);
+        var closed = SeedIssue(2, i => i.State = IssueState.Closed);
+        await SeedAsync(labelled, closed);
+        await RemoveGitHubTokensAsync();
+        await QueueAsync(
+            Write(OwnerWriteKind.AddLabel, labelled.Id, "Bug", OwnerWriteStatus.Waiting),
+            Write(OwnerWriteKind.Close, closed.Id, null, OwnerWriteStatus.Waiting),
+            Write(OwnerWriteKind.Comment, Repo.Id * 1000 + 3, "Thanks.", OwnerWriteStatus.Waiting));
+
+        await SignInAsync();
+        await factory.DrainAsync();
+
+        var writes = await WritesAsync();
+        Assert.Equal(
+            [(OwnerWriteStatus.Unchanged, null), (OwnerWriteStatus.Unchanged, null), (OwnerWriteStatus.Failed, GitHubErrors.IssueGone)],
+            writes.Select(w => (w.Status, w.Code)));
+        // No echo comes back for a write that never reached GitHub.
+        Assert.All(writes, w => Assert.False(w.EchoPending));
+        Assert.Empty(RepoRequests());
+    }
+
+    [Fact]
+    public async Task Forbidden_write_fails_alone()
+    {
+        var one = SeedIssue(1);
+        var two = SeedIssue(2);
+        await SeedAsync(one, two);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, one.Id, "bug"), Write(OwnerWriteKind.AddLabel, two.Id, "bug"));
+        factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/labels", _ => FakeGitHub.Json(new { message = "no" }, HttpStatusCode.Forbidden));
+
+        await factory.DrainAsync();
+
+        Assert.Equal(
+            [(OwnerWriteStatus.Failed, GitHubErrors.Forbidden), (OwnerWriteStatus.Done, null)],
+            (await WritesAsync()).Select(w => (w.Status, w.Code)));
+    }
+
+    [Fact]
+    public async Task Interrupted_rows_fail_on_start()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug", OwnerWriteStatus.Running), Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
+
+        await factory.Runner.FailInterruptedAsync(Ct);
+
+        var writes = await WritesAsync();
+        Assert.Equal([(OwnerWriteStatus.Failed, "interrupted"), (OwnerWriteStatus.Queued, null)], writes.Select(w => (w.Status, w.Code)));
+        Assert.NotNull(writes[0].FinishedAt);
+    }
+
+    [Fact]
+    public async Task Rule_write_stored_answer_fires_no_rules()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await AddRuleAsync("customer", "bug");
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
+
+        await factory.DrainAsync();
+
+        Assert.Empty(await RunsAsync());
+        var write = Assert.Single(await WritesAsync());
+        Assert.Equal(OwnerWriteStatus.Done, write.Status);
+        // The webhook that echoes the label may still come, so the flag stays for it.
+        Assert.True(write.EchoPending);
+    }
+
+    [Fact]
+    public async Task Echo_delivered_while_the_write_runs_fires_no_rules()
+    {
+        await PostIssueEventAsync("opened", []);
+        await AddRuleAsync("customer", "bug");
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, 3100000042, "customer"));
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var gate = new ManualResetEventSlim();
+        factory.GitHub.Map(HttpMethod.Post, "/repos/owner/garge-app/issues/42/labels", _ =>
+        {
+            arrived.TrySetResult();
+            gate.Wait(TimeSpan.FromSeconds(30));
+            return FakeGitHub.Json(new[] { new GhLabel("customer", "ededed") });
+        });
+
+        var drain = Task.Run(() => factory.DrainAsync(), Ct);
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        await PostIssueEventAsync("labeled", ["customer"], "2026-12-20T09:10:00Z");
+        gate.Set();
+        await drain;
+
+        Assert.Empty(await RunsAsync());
+        var write = Assert.Single(await WritesAsync());
+        Assert.Equal((OwnerWriteStatus.Done, false), (write.Status, write.EchoPending));
+    }
+
+    /// <summary>An <c>issues</c> event for issue 42 of owner/garge-app with the labels given.</summary>
+    private async Task PostIssueEventAsync(string action, string[] labels, string? updatedAt = null)
+    {
+        var node = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Webhooks", "Payloads", "issues-opened.json")))!;
+        node["action"] = action;
+        node["issue"]!["labels"] = new JsonArray([.. labels.Select(n => (JsonNode)new JsonObject { ["name"] = n, ["color"] = "ededed" })]);
+        if (updatedAt is not null)
+            node["issue"]!["updated_at"] = updatedAt;
+        var body = node.ToJsonString();
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/github/webhook")
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("X-GitHub-Event", "issues");
+        request.Headers.Add("X-GitHub-Delivery", Guid.NewGuid().ToString());
+        request.Headers.Add("X-Hub-Signature-256", "sha256=" + Convert.ToHexStringLower(
+            HMACSHA256.HashData(Encoding.UTF8.GetBytes(ApiFactory.WebhookSecret), Encoding.UTF8.GetBytes(body))));
+        var response = await client.SendAsync(request, Ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+}
