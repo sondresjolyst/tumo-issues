@@ -286,6 +286,27 @@ public sealed class BoardTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
     }
 
     [Fact]
+    public async Task Move_to_the_top_goes_above_cards_a_filter_hides()
+    {
+        // A folded column shows no cards, and a filter can hide the first ones, so the board asks for the top.
+        var hidden = ReadSeed.Issue(RepoB, 1);
+        var shown = ReadSeed.Issue(RepoA, 2);
+        var moving = ReadSeed.Issue(RepoA, 3);
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.AddRange(RepoA, RepoB);
+            db.Issues.AddRange(hidden, shown, moving);
+            db.PlanItems.AddRange(Plan(hidden, Next, "c"), Plan(shown, Next, "k"), Plan(moving, Inbox, "V"));
+        });
+
+        using var client = await factory.SignedInClientAsync();
+        var response = await client.PutAsJsonAsync($"/api/board/cards/{moving.Id}", new { columnId = Next, aboveIssueId = (long?)null, belowIssueId = (long?)null, top = true }, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal([moving.Id, hidden.Id, shown.Id], (await PlansAsync(Next)).Select(p => p.IssueId));
+    }
+
+    [Fact]
     public async Task Stale_neighbours_give_board_conflict()
     {
         var nowDone = ReadSeed.Issue(RepoA, 1);

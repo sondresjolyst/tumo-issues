@@ -211,11 +211,54 @@ test('a long lane scrolls inside the window, and the lane row scrolls sideways o
     await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Inbox/ })).toHaveText('Inbox');
 });
 
+/** Drags a card by mouse to a point and waits for the saved move. Returns the PUT body. */
+async function dragTo(page: Page, dragged: Locator, to: { x: number; y: number }) {
+    await dragged.scrollIntoViewIfNeeded();
+    const from = (await dragged.boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 10 });
+    const put = page.waitForRequest((r) => r.url().includes('/api/board/cards/') && r.method() === 'PUT');
+    const saved = savedMove(page);
+    await page.mouse.up();
+    const body = (await put).postDataJSON();
+    await saved;
+    return body;
+}
+
+/** Picks a card up with Space and presses a key until the check passes. dnd-kit can miss a key pressed right after the pickup. */
+async function pickAndPress(page: Page, picked: Locator, key: string, check: () => Promise<void>) {
+    await picked.focus();
+    await page.keyboard.press('Space');
+    await expect(picked).toHaveAttribute('aria-pressed', 'true');
+    await expect(async () => {
+        await page.keyboard.press(key);
+        await check();
+    }).toPass({ timeout: 10_000 });
+}
+
 test('a folded column stays folded after a reload and takes a dragged card at its top', async ({ page }) => {
     await page.goto('/board');
     const next = lane(page, 'Next');
+    const doing = lane(page, 'Doing');
     await expect(next.locator('[data-issue-id]').first()).toBeVisible();
     const before = await order(next);
+
+    // Two cards in Doing, the lane after Next.
+    const placeholder = (await doing.getByText('No issues').boundingBox())!;
+    await dragTo(page, card(lane(page, 'Inbox'), 'Write the release notes'), { x: placeholder.x + placeholder.width / 2, y: placeholder.y + placeholder.height / 2 });
+    const firstInDoing = (await doing.locator('[data-issue-id]').first().boundingBox())!;
+    await dragTo(page, card(lane(page, 'Inbox'), 'Long lane card 45'), { x: firstInDoing.x + firstInDoing.width / 2, y: firstInDoing.y + firstInDoing.height - 4 });
+    const [a, b] = await order(doing);
+    expect([a, b].every(Boolean)).toBe(true);
+
+    // The arrow keys still reorder an open lane of two cards.
+    const keySaved = savedMove(page);
+    await pickAndPress(page, doing.locator(`[data-issue-id="${a}"]`), 'ArrowDown', () => expect.poll(() => order(doing), { timeout: 1000 }).toEqual([b, a]));
+    await page.keyboard.press('Space');
+    await keySaved;
+    expect(await order(doing)).toEqual([b, a]);
+    expect(await order(next)).toEqual(before);
 
     await next.getByRole('button', { name: 'Fold Next' }).click();
     const unfold = next.getByRole('button', { name: 'Unfold Next' });
@@ -233,37 +276,24 @@ test('a folded column stays folded after a reload and takes a dragged card at it
     expect((await next.boundingBox())!.width).toBeLessThan(60);
 
     // A card dropped anywhere on the strip goes to the top of the folded column.
-    const dragged = card(lane(page, 'Inbox'), 'Plan the next release');
-    const id = await dragged.getAttribute('data-issue-id');
-    await dragged.scrollIntoViewIfNeeded();
-    const from = (await dragged.boundingBox())!;
+    const id = await card(lane(page, 'Inbox'), 'Plan the next release').getAttribute('data-issue-id');
     const strip = (await next.boundingBox())!;
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(strip.x + strip.width / 2, strip.y + strip.height / 2, { steps: 10 });
-    const put = page.waitForRequest((r) => r.url().includes('/api/board/cards/') && r.method() === 'PUT');
-    const saved = savedMove(page);
-    await page.mouse.up();
-    expect((await put).postDataJSON()).toMatchObject({ aboveIssueId: null, belowIssueId: Number(before[0]) });
-    await saved;
+    const body = await dragTo(page, card(lane(page, 'Inbox'), 'Plan the next release'), { x: strip.x + strip.width / 2, y: strip.y + strip.height / 2 });
+    expect(body).toMatchObject({ aboveIssueId: null, belowIssueId: null, top: true });
     await expect(next).toContainText(String(before.length + 1));
     await expect(card(lane(page, 'Inbox'), 'Plan the next release')).toHaveCount(0);
 
-    // A card moved onto the strip with the arrow keys goes to the top as well.
+    // An arrow key step goes onto the strip, not past it to the cards in Doing, and the drop goes to the top as well.
     const picked = card(lane(page, 'Inbox'), 'Cannot save my settings');
     const pickedId = await picked.getAttribute('data-issue-id');
-    await picked.focus();
-    await page.keyboard.press('Space');
-    await expect(picked).toHaveAttribute('aria-pressed', 'true');
-    await expect(async () => {
-        await page.keyboard.press('ArrowRight');
-        await expect(next).toHaveClass(/bg-blue-50/, { timeout: 1000 });
-    }).toPass({ timeout: 10_000 });
+    await pickAndPress(page, picked, 'ArrowRight', () => expect(next).toHaveClass(/bg-blue-50/, { timeout: 1000 }));
+    await expect(doing).not.toHaveClass(/bg-blue-50/);
+    expect(await order(doing)).toEqual([b, a]);
     const keyPut = page.waitForRequest((r) => r.url().includes(`/api/board/cards/${pickedId}`) && r.method() === 'PUT');
-    const keySaved = savedMove(page);
+    const stripSaved = savedMove(page);
     await page.keyboard.press('Space');
-    expect((await keyPut).postDataJSON()).toMatchObject({ aboveIssueId: null, belowIssueId: Number(id) });
-    await keySaved;
+    expect((await keyPut).postDataJSON()).toMatchObject({ aboveIssueId: null, belowIssueId: null, top: true });
+    await stripSaved;
     await expect(next).toContainText(String(before.length + 2));
 
     // On a phone the strip still shows its button, and the page does not scroll sideways.

@@ -4,19 +4,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { KeyboardSensor, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom';
 import { move } from '@dnd-kit/helpers';
-import { DragDropProvider, DragOverlay, type DragDropManager, type DragEndEvent, type DragOverEvent } from '@dnd-kit/react';
+import { DragDropProvider, DragOverlay, type DragDropManager, type DragEndEvent, type DragMoveEvent, type DragOverEvent } from '@dnd-kit/react';
 import { toast } from 'sonner';
 import { Alert } from '@sjolystinnovation/app-kit/ui';
 import { IssuePanel } from '@/components/inbox/IssuePanel';
 import { actionErrorText, errorCode, PLAN_CONFLICT } from '@/lib/actionErrors';
-import { readFolded, storeFolded } from '@/lib/foldedColumns';
+import { forgetOtherFolds, readFolded, storeFolded } from '@/lib/foldedColumns';
 import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { useEscapeClose } from '@/lib/useEscapeClose';
 import { useStaleOnError } from '@/lib/useStaleOnError';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { issueFiltersToParams, parseIssueFilters, type IssueFilters } from '@/lib/issueFilters';
 import { signInHref } from '@/lib/returnTo';
-import { getBoard, moveBoardCard } from '@/services/board';
+import { getBoard, moveBoardCard, type CardMoveRequest } from '@/services/board';
 import { getLabels } from '@/services/labels';
 import { getRepos } from '@/services/repos';
 import type { Board, BoardCard as Card } from '@/services/types';
@@ -89,13 +89,19 @@ export function BoardView() {
     const cards = useRef(new Map<number, HTMLButtonElement>());
     const headingRef = useRef<HTMLHeadingElement>(null);
 
-    // Folds made in this visit, over the ones this browser remembers. The board renders only in the browser, so storage is there.
+    // The folded columns, read from storage once per column when a load first shows it.
     const [folds, setFolds] = useState<Record<number, boolean>>({});
-    const isFolded = (columnId: number) => folds[columnId] ?? readFolded(columnId);
+    const foldsRef = useRef(folds);
+    const isFolded = (columnId: number) => folds[columnId] === true;
+    const setFoldsNow = (next: Record<number, boolean>) => {
+        foldsRef.current = next;
+        setFolds(next);
+    };
     const fold = (columnId: number, folded: boolean) => {
         storeFolded(columnId, folded);
-        setFolds((f) => ({ ...f, [columnId]: folded }));
+        setFoldsNow({ ...foldsRef.current, [columnId]: folded });
     };
+    const [dragActive, setDragActive] = useState(false);
     /** The folded lane a drag is over, if any. */
     const foldedTarget = (current: Board, targetId: unknown) =>
         current.columns.find((l) => laneDropId(l.id) === targetId && isFolded(l.id));
@@ -107,6 +113,12 @@ export function BoardView() {
         try {
             const next = await getBoard(f);
             if (mine !== sequence.current || dragging.current || moving.current > 0) return;
+            const ids = next.columns.map((c) => c.id);
+            const unread = ids.filter((id) => !(id in foldsRef.current));
+            if (unread.length > 0) {
+                setFoldsNow({ ...foldsRef.current, ...readFolded(unread) });
+                forgetOtherFolds(ids);
+            }
             boardRef.current = next;
             setBoard(next);
             succeeded();
@@ -180,7 +192,30 @@ export function BoardView() {
         const current = boardRef.current;
         if (!current) return;
         dragging.current = true;
+        setDragActive(true);
         beforeDrag.current = current;
+    };
+
+    // dnd-kit's arrow keys go to the nearest card, which can lie past a folded column. So a step sideways into a folded
+    // column is taken here, and the card moves onto its strip.
+    const onDragMove = (event: DragMoveEvent, manager: DragDropManager) => {
+        const current = boardRef.current;
+        const { source, target } = event.operation;
+        const step = event.by?.x ?? 0;
+        if (!current || !source || !step || !(event.operation.activatorEvent instanceof KeyboardEvent)) return;
+        const onStrip = foldedTarget(current, target?.id);
+        const from = onStrip ? onStrip.id : placeOf(current, Number(source.id))?.columnId;
+        const index = current.columns.findIndex((l) => l.id === from);
+        const next = index < 0 ? undefined : current.columns[index + Math.sign(step)];
+        if (!next || !isFolded(next.id)) return;
+        const strip = manager.registry.droppables.get(laneDropId(next.id));
+        if (!strip?.element) return;
+        event.preventDefault();
+        strip.element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        const box = strip.element.getBoundingClientRect();
+        const { y } = manager.dragOperation.position.current;
+        const to = { x: box.left + box.width / 2, y: Math.min(Math.max(y, box.top + 20), box.bottom - 20) };
+        void manager.actions.setDropTarget(strip.id).then(() => manager.actions.move({ to }));
     };
 
     // The card moves on screen while it is dragged, within its column and into others, so the cards there make room.
@@ -228,6 +263,7 @@ export function BoardView() {
     // The board already shows the card where it was dropped. A drop saves that spot, a cancel puts the card back.
     const onDragEnd = (event: DragEndEvent) => {
         dragging.current = false;
+        setDragActive(false);
         const before = beforeDrag.current;
         beforeDrag.current = null;
         const current = boardRef.current;
@@ -237,9 +273,9 @@ export function BoardView() {
         const was = placeOf(before, issueId);
         const folded = event.canceled ? undefined : foldedTarget(current, event.operation.target?.id);
         if (folded && was && folded.id !== was.columnId) {
-            const top = moveCard(before.columns, issueId, folded.id, 0);
-            show({ ...current, columns: top.lanes });
-            void save(issueId, folded.id, top.aboveIssueId, top.belowIssueId, before);
+            // The top of the whole column, also above cards a filter hides.
+            show({ ...current, columns: moveCard(before.columns, issueId, folded.id, 0).lanes });
+            void save(issueId, { columnId: folded.id, aboveIssueId: null, belowIssueId: null, top: true }, before);
             return;
         }
         const now = placeOf(current, issueId);
@@ -250,16 +286,16 @@ export function BoardView() {
         // The index on screen counts the card itself, which is the same spot counted without it.
         const moved = moveCard(before.columns, issueId, now.columnId, now.index);
         show({ ...current, columns: moved.lanes });
-        void save(issueId, now.columnId, moved.aboveIssueId, moved.belowIssueId, before);
+        void save(issueId, { columnId: now.columnId, aboveIssueId: moved.aboveIssueId, belowIssueId: moved.belowIssueId }, before);
     };
 
     const cardById = (id: number) => board?.columns.flatMap((l) => l.cards).find((c) => c.issueId === id);
 
-    const save = async (issueId: number, columnId: number, aboveIssueId: number | null, belowIssueId: number | null, before: Board) => {
+    const save = async (issueId: number, request: CardMoveRequest, before: Board) => {
         moving.current++;
         let failure: unknown = null;
         try {
-            await moveBoardCard(issueId, { columnId, aboveIssueId, belowIssueId });
+            await moveBoardCard(issueId, request);
         } catch (err) {
             failure = err;
         }
@@ -279,7 +315,7 @@ export function BoardView() {
     const returnTo = params.toString() ? `${pathname}?${params.toString()}` : pathname;
 
     return (
-        <DragDropProvider sensors={sensors} onDragStart={onDragStart} onDragOver={onDragOver} onDragEnd={onDragEnd}>
+        <DragDropProvider sensors={sensors} onDragStart={onDragStart} onDragMove={onDragMove} onDragOver={onDragOver} onDragEnd={onDragEnd}>
             {/* On a wide screen the board fills the window below main's padding, so the lane row and its scrollbar stay on screen. */}
             <div className="flex flex-col gap-5 min-[780px]:h-[calc(100dvh-4rem)]">
                 <div className="flex flex-wrap items-baseline justify-between gap-3">
@@ -315,6 +351,7 @@ export function BoardView() {
                                     lane={lane}
                                     folded={isFolded(lane.id)}
                                     onFold={(f) => fold(lane.id, f)}
+                                    foldDisabled={dragActive}
                                     openIssueId={issueParam}
                                     onOpen={open}
                                     cardRef={cardRef}

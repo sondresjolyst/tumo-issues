@@ -2,20 +2,14 @@
 
 import { useEffect, useRef } from 'react';
 import { CollisionPriority, type CollisionDetector } from '@dnd-kit/abstract';
-import { defaultCollisionDetection, pointerIntersection } from '@dnd-kit/collision';
-import { useDroppable } from '@dnd-kit/react';
+import { pointerIntersection } from '@dnd-kit/collision';
+import { useDragDropManager, useDroppable } from '@dnd-kit/react';
 import type { BoardCard as Card, BoardLane as Lane } from '@/services/types';
 import { BoardCard } from './BoardCard';
 
 /** The drop target ID of a lane. Card IDs are issue IDs, numbers, so the two never clash. */
 export const laneDropId = (columnId: number) => `lane-${columnId}`;
 
-// The detectors carry the priority, since dnd-kit keeps the first collisionPriority a droppable gets and a lane folds while mounted.
-// Cards win over their lane, so the lane is the target only where no card is near, such as an empty lane.
-const laneCollision: CollisionDetector = (input) => {
-    const collision = defaultCollisionDetection(input);
-    return collision && { ...collision, priority: CollisionPriority.Low };
-};
 // A folded lane shows no cards. It is the target while the pointer is on the strip, over cards near it in other lanes.
 const foldedCollision: CollisionDetector = (input) => {
     const collision = pointerIntersection(input);
@@ -27,6 +21,8 @@ export interface BoardLaneProps {
     /** A folded lane shows only its header, as a narrow strip. A card dropped on it goes to the top. */
     folded: boolean;
     onFold: (folded: boolean) => void;
+    /** True while a card is dragged, so the lanes keep their place under it. */
+    foldDisabled: boolean;
     openIssueId: number | null;
     onOpen: (card: Card) => void;
     cardRef: (issueId: number, el: HTMLButtonElement | null) => void;
@@ -40,9 +36,24 @@ function FoldIcon({ folded }: { folded: boolean }) {
     );
 }
 
-export function BoardLane({ lane, folded, onFold, openIssueId, onOpen, cardRef }: BoardLaneProps) {
+// Cards win over an open lane, so the lane is the target only where no card is near, such as an empty lane.
+// The arrow keys use only this priority, not the detector. A folded lane takes the priority of its detector.
+const lanePriority = (folded: boolean) => (folded ? undefined : CollisionPriority.Low);
+
+export function BoardLane({ lane, folded, onFold, foldDisabled, openIssueId, onOpen, cardRef }: BoardLaneProps) {
     const group = laneDropId(lane.id);
-    const { ref, isDropTarget } = useDroppable({ id: group, collisionDetector: folded ? foldedCollision : laneCollision });
+    const { ref, isDropTarget } = useDroppable({
+        id: group,
+        collisionDetector: folded ? foldedCollision : undefined,
+        collisionPriority: lanePriority(folded),
+    });
+    // useDroppable keeps the first priority it gets, and a lane folds while it is on screen.
+    // The droppable it returns is a read-only view, so the change goes to the one in the registry.
+    const manager = useDragDropManager();
+    useEffect(() => {
+        const droppable = manager?.registry.droppables.get(group);
+        if (droppable) droppable.collisionPriority = lanePriority(folded);
+    }, [manager, group, folded]);
 
     // The fold button moves between the two layouts, so it keeps the focus after a click.
     const button = useRef<HTMLButtonElement>(null);
@@ -60,12 +71,13 @@ export function BoardLane({ lane, folded, onFold, openIssueId, onOpen, cardRef }
             type="button"
             aria-expanded={!folded}
             aria-label={label}
-            title={label}
+            title={foldDisabled ? 'Drop the card first' : label}
+            disabled={foldDisabled}
             onClick={() => {
                 toggled.current = true;
                 onFold(!folded);
             }}
-            className="flex size-7 shrink-0 items-center justify-center rounded-md text-gray-600 hover:bg-gray-200 hover:text-gray-900 focus-visible:outline-2 focus-visible:outline-blue-700"
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-gray-600 hover:bg-gray-200 hover:text-gray-900 disabled:text-gray-400 disabled:hover:bg-transparent focus-visible:outline-2 focus-visible:outline-blue-700"
         >
             <FoldIcon folded={folded} />
         </button>
