@@ -211,6 +211,75 @@ test('a long lane scrolls inside the window, and the lane row scrolls sideways o
     await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Inbox/ })).toHaveText('Inbox');
 });
 
+test('a folded column stays folded after a reload and takes a dragged card at its top', async ({ page }) => {
+    await page.goto('/board');
+    const next = lane(page, 'Next');
+    await expect(next.locator('[data-issue-id]').first()).toBeVisible();
+    const before = await order(next);
+
+    await next.getByRole('button', { name: 'Fold Next' }).click();
+    const unfold = next.getByRole('button', { name: 'Unfold Next' });
+    await expect(unfold).toHaveAttribute('aria-expanded', 'false');
+    await expect(unfold).toBeFocused();
+    await expect(next.locator('[data-issue-id]')).toHaveCount(0);
+
+    await page.reload();
+    await expect(unfold).toHaveAttribute('aria-expanded', 'false');
+    await expect(next.getByRole('heading', { name: 'Next' })).toBeVisible();
+    await expect(next).toContainText(String(before.length));
+    await expect(next.locator('[data-issue-id]')).toHaveCount(0);
+    const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }));
+    expect(widths.scroll).toBe(widths.client);
+    expect((await next.boundingBox())!.width).toBeLessThan(60);
+
+    // A card dropped anywhere on the strip goes to the top of the folded column.
+    const dragged = card(lane(page, 'Inbox'), 'Plan the next release');
+    const id = await dragged.getAttribute('data-issue-id');
+    await dragged.scrollIntoViewIfNeeded();
+    const from = (await dragged.boundingBox())!;
+    const strip = (await next.boundingBox())!;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(strip.x + strip.width / 2, strip.y + strip.height / 2, { steps: 10 });
+    const put = page.waitForRequest((r) => r.url().includes('/api/board/cards/') && r.method() === 'PUT');
+    const saved = savedMove(page);
+    await page.mouse.up();
+    expect((await put).postDataJSON()).toMatchObject({ aboveIssueId: null, belowIssueId: Number(before[0]) });
+    await saved;
+    await expect(next).toContainText(String(before.length + 1));
+    await expect(card(lane(page, 'Inbox'), 'Plan the next release')).toHaveCount(0);
+
+    // A card moved onto the strip with the arrow keys goes to the top as well.
+    const picked = card(lane(page, 'Inbox'), 'Cannot save my settings');
+    const pickedId = await picked.getAttribute('data-issue-id');
+    await picked.focus();
+    await page.keyboard.press('Space');
+    await expect(picked).toHaveAttribute('aria-pressed', 'true');
+    await expect(async () => {
+        await page.keyboard.press('ArrowRight');
+        await expect(next).toHaveClass(/bg-blue-50/, { timeout: 1000 });
+    }).toPass({ timeout: 10_000 });
+    const keyPut = page.waitForRequest((r) => r.url().includes(`/api/board/cards/${pickedId}`) && r.method() === 'PUT');
+    const keySaved = savedMove(page);
+    await page.keyboard.press('Space');
+    expect((await keyPut).postDataJSON()).toMatchObject({ aboveIssueId: null, belowIssueId: Number(id) });
+    await keySaved;
+    await expect(next).toContainText(String(before.length + 2));
+
+    // On a phone the strip still shows its button, and the page does not scroll sideways.
+    const dir = process.env.E2E_SCREENSHOT_DIR;
+    if (dir) await page.screenshot({ path: join(dir, 'board-folded-1280.png') });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await next.locator('xpath=../..').evaluate((e) => e.scrollIntoView({ block: 'start' }));
+    await expect(unfold).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth)).toBe(true);
+    if (dir) await page.screenshot({ path: join(dir, 'board-folded-390.png') });
+    await page.setViewportSize({ width: 1280, height: 900 });
+
+    await unfold.click();
+    await expect.poll(() => order(next)).toEqual([pickedId, id, ...before]);
+});
+
 test.describe('on a touch screen', () => {
     test.use({ hasTouch: true });
 

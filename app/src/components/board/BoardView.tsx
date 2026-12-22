@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { Alert } from '@sjolystinnovation/app-kit/ui';
 import { IssuePanel } from '@/components/inbox/IssuePanel';
 import { actionErrorText, errorCode, PLAN_CONFLICT } from '@/lib/actionErrors';
+import { readFolded, storeFolded } from '@/lib/foldedColumns';
 import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { useEscapeClose } from '@/lib/useEscapeClose';
 import { useStaleOnError } from '@/lib/useStaleOnError';
@@ -87,6 +88,17 @@ export function BoardView() {
     const moving = useRef(0);
     const cards = useRef(new Map<number, HTMLButtonElement>());
     const headingRef = useRef<HTMLHeadingElement>(null);
+
+    // Folds made in this visit, over the ones this browser remembers. The board renders only in the browser, so storage is there.
+    const [folds, setFolds] = useState<Record<number, boolean>>({});
+    const isFolded = (columnId: number) => folds[columnId] ?? readFolded(columnId);
+    const fold = (columnId: number, folded: boolean) => {
+        storeFolded(columnId, folded);
+        setFolds((f) => ({ ...f, [columnId]: folded }));
+    };
+    /** The folded lane a drag is over, if any. */
+    const foldedTarget = (current: Board, targetId: unknown) =>
+        current.columns.find((l) => laneDropId(l.id) === targetId && isFolded(l.id));
 
     // Only the newest request may show its answer. A drag or a move in flight holds every answer back, the order on screen wins.
     const sequence = useRef(0);
@@ -176,6 +188,8 @@ export function BoardView() {
         const current = boardRef.current;
         const source = event.operation.source;
         if (!current || !source) return;
+        // A folded lane shows no cards, so the card stays where it is on screen until the drop puts it at the top.
+        if (foldedTarget(current, event.operation.target?.id)) return;
         const issueId = Number(source.id);
         const items = Object.fromEntries(current.columns.map((l) => [laneDropId(l.id), l.cards.map((c) => c.issueId)]));
         const next = move(items, event);
@@ -221,6 +235,13 @@ export function BoardView() {
         if (!before || !current || !source) return;
         const issueId = Number(source.id);
         const was = placeOf(before, issueId);
+        const folded = event.canceled ? undefined : foldedTarget(current, event.operation.target?.id);
+        if (folded && was && folded.id !== was.columnId) {
+            const top = moveCard(before.columns, issueId, folded.id, 0);
+            show({ ...current, columns: top.lanes });
+            void save(issueId, folded.id, top.aboveIssueId, top.belowIssueId, before);
+            return;
+        }
         const now = placeOf(current, issueId);
         if (event.canceled || !was || !now || (now.columnId === was.columnId && now.index === was.index)) {
             show(before);
@@ -289,7 +310,15 @@ export function BoardView() {
                     <div className="min-h-0 flex-1 overflow-x-auto pb-2">
                         <div className="flex h-full items-start gap-4">
                             {board.columns.map((lane) => (
-                                <BoardLane key={lane.id} lane={lane} openIssueId={issueParam} onOpen={open} cardRef={cardRef} />
+                                <BoardLane
+                                    key={lane.id}
+                                    lane={lane}
+                                    folded={isFolded(lane.id)}
+                                    onFold={(f) => fold(lane.id, f)}
+                                    openIssueId={issueParam}
+                                    onOpen={open}
+                                    cardRef={cardRef}
+                                />
                             ))}
                         </div>
                     </div>

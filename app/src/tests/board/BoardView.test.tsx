@@ -46,7 +46,7 @@ const start = () => board([[card(11), card(12)], [card(21)], [], [card(41, { sta
 const laneIds = (name: string) =>
     within(screen.getByRole('region', { name: `${name} column` }))
         .queryAllByRole('button')
-        .map((b) => b.getAttribute('data-issue-id'));
+        .flatMap((b) => b.getAttribute('data-issue-id') ?? []);
 
 /** Drags card 11 over the top half of card 21 in Next, then drops it there or cancels. */
 const dragToNext = async (canceled = false) => {
@@ -175,6 +175,89 @@ describe('BoardView', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    describe('folding a column', () => {
+        const FOLD_KEY = 'tumo-issues.board.folded.2';
+        const foldButton = (name: string) => screen.getByRole('button', { name });
+
+        beforeEach(() => localStorage.clear());
+        afterEach(() => vi.restoreAllMocks());
+
+        it('folds a column to its header and unfolds it again, and remembers the choice', async () => {
+            const user = userEvent.setup();
+            render(<BoardView />);
+            await screen.findByText('Issue 21');
+
+            await user.click(foldButton('Fold Next'));
+            const next = screen.getByRole('region', { name: 'Next column' });
+            expect(within(next).getByRole('heading', { name: 'Next' })).toBeInTheDocument();
+            expect(within(next).getByText('1')).toBeInTheDocument();
+            expect(screen.queryByText('Issue 21')).not.toBeInTheDocument();
+            expect(foldButton('Unfold Next')).toHaveAttribute('aria-expanded', 'false');
+            expect(localStorage.getItem(FOLD_KEY)).toBe('1');
+
+            await user.click(foldButton('Unfold Next'));
+            expect(screen.getByText('Issue 21')).toBeInTheDocument();
+            expect(foldButton('Fold Next')).toHaveAttribute('aria-expanded', 'true');
+            expect(localStorage.getItem(FOLD_KEY)).toBeNull();
+        });
+
+        it('a column folded earlier in this browser starts folded', async () => {
+            localStorage.setItem(FOLD_KEY, '1');
+            render(<BoardView />);
+            await screen.findByText('Issue 11');
+            expect(foldButton('Unfold Next')).toHaveAttribute('aria-expanded', 'false');
+            expect(screen.queryByText('Issue 21')).not.toBeInTheDocument();
+        });
+
+        it('folding still works for the visit when storage throws', async () => {
+            vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+                throw new Error('blocked');
+            });
+            vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+                throw new Error('blocked');
+            });
+            const user = userEvent.setup();
+            render(<BoardView />);
+            await screen.findByText('Issue 21');
+
+            await user.click(foldButton('Fold Next'));
+            expect(screen.queryByText('Issue 21')).not.toBeInTheDocument();
+            expect(foldButton('Unfold Next')).toHaveAttribute('aria-expanded', 'false');
+        });
+
+        it('a card dropped on a folded column goes to its top', async () => {
+            localStorage.setItem(FOLD_KEY, '1');
+            vi.mocked(moveBoardCard).mockResolvedValue(undefined as never);
+            render(<BoardView />);
+            await screen.findByText('Issue 11');
+
+            const source = { id: 11 };
+            const target = { id: 'lane-2', shape: { center: { x: 0, y: 0 } } };
+            const manager = {
+                collisionObserver: { disable: () => {}, enable: () => {}, forceUpdate: () => {} },
+                actions: { setDropTarget: () => Promise.resolve() },
+                renderer: { rendering: Promise.resolve() },
+                registry: { droppables: { get: () => ({ shape: { containsPoint: () => true } }), [Symbol.iterator]: function* () {} } },
+            };
+            await act(async () => {
+                dnd.props!.onDragStart?.({ operation: { source, activatorEvent: null } } as never, manager as never);
+                dnd.props!.onDragOver?.(
+                    { operation: { source, target, position: { current: { x: 0, y: 0 } } }, preventDefault: () => {} } as never,
+                    manager as never,
+                );
+            });
+            // The card stays in view while it hovers the folded column.
+            expect(laneIds('Inbox')).toEqual(['11', '12']);
+            await act(async () => {
+                dnd.props!.onDragEnd?.({ operation: { source, target }, canceled: false } as never, manager as never);
+            });
+
+            expect(moveBoardCard).toHaveBeenCalledWith(11, { columnId: 2, aboveIssueId: null, belowIssueId: 21 });
+            expect(laneIds('Inbox')).toEqual(['12']);
+            expect(within(screen.getByRole('region', { name: 'Next column' })).getByText('2')).toBeInTheDocument();
+        });
     });
 
     describe('while the server is out of reach', () => {
