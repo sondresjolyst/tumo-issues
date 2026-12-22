@@ -210,3 +210,68 @@ test('a long lane scrolls inside the window, and the lane row scrolls sideways o
     await page.getByRole('button', { name: 'Mark triaged' }).click();
     await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Inbox/ })).toHaveText('Inbox');
 });
+
+test.describe('on a touch screen', () => {
+    test.use({ hasTouch: true });
+
+    /** Sends one touch through Chromium's input pipeline, so the browser scrolls and fires pointer events as on a phone. */
+    async function touch(page: Page) {
+        const cdp = await page.context().newCDPSession(page);
+        const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', x: number, y: number) =>
+            cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+        return {
+            start: (x: number, y: number) => send('touchStart', x, y),
+            async moveTo(from: { x: number; y: number }, to: { x: number; y: number }, steps: number) {
+                for (let i = 1; i <= steps; i++) {
+                    await send('touchMove', from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps);
+                }
+            },
+            end: () => send('touchEnd', 0, 0),
+        };
+    }
+
+    const center = (box: { x: number; y: number; width: number; height: number }) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+
+    test('a swipe over a card scrolls the long lane and moves nothing', async ({ page }) => {
+        const puts: string[] = [];
+        page.on('request', (r) => {
+            if (r.method() === 'PUT' && r.url().includes('/api/board/cards/')) puts.push(r.url());
+        });
+        await page.goto('/board');
+        const inbox = lane(page, 'Inbox');
+        const first = inbox.locator('[data-issue-id]').first();
+        await expect(first).toHaveAttribute('aria-pressed', 'false');
+        const list = first.locator('xpath=..');
+        expect(await list.evaluate((e) => e.scrollTop)).toBe(0);
+
+        const from = center((await first.boundingBox())!);
+        const finger = await touch(page);
+        await finger.start(from.x, from.y);
+        await finger.moveTo(from, { x: from.x, y: from.y - 250 }, 5);
+        await finger.end();
+
+        await expect.poll(() => list.evaluate((e) => e.scrollTop)).toBeGreaterThan(0);
+        await expect(first).toHaveAttribute('aria-pressed', 'false');
+        await page.waitForTimeout(500);
+        expect(puts).toEqual([]);
+    });
+
+    test('a held card drags to another lane', async ({ page }) => {
+        await page.goto('/board');
+        const inbox = lane(page, 'Inbox');
+        const held = inbox.locator('[data-issue-id]').first();
+        const id = await held.getAttribute('data-issue-id');
+        const from = center((await held.boundingBox())!);
+        const to = center((await lane(page, 'Next').locator('[data-issue-id]').last().boundingBox())!);
+
+        const finger = await touch(page);
+        await finger.start(from.x, from.y);
+        await page.waitForTimeout(300);
+        await expect(held).toHaveAttribute('aria-pressed', 'true');
+        await finger.moveTo(from, { x: to.x, y: to.y + 20 }, 10);
+        const saved = savedMove(page);
+        await finger.end();
+        await saved;
+        await expect(lane(page, 'Next').locator(`[data-issue-id="${id}"]`)).toBeVisible();
+    });
+});

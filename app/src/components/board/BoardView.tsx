@@ -2,21 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import {
-    closestCorners,
-    DndContext,
-    DragOverlay,
-    KeyboardSensor,
-    PointerSensor,
-    TouchSensor,
-    useSensor,
-    useSensors,
-    type DragEndEvent,
-    type DragOverEvent,
-    type DragStartEvent,
-    type UniqueIdentifier,
-} from '@dnd-kit/core';
-import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
+import { KeyboardSensor, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom';
+import { move } from '@dnd-kit/helpers';
+import { DragDropProvider, DragOverlay, type DragDropManager, type DragEndEvent, type DragOverEvent } from '@dnd-kit/react';
 import { toast } from 'sonner';
 import { Alert } from '@sjolystinnovation/app-kit/ui';
 import { IssuePanel } from '@/components/inbox/IssuePanel';
@@ -42,35 +30,27 @@ const POLL_MS = 30_000;
 const BOARD_CONFLICT = 'boardConflict';
 const CONFLICT_TEXT = 'The board changed. It shows the latest order now.';
 
-/** The pointer sensor for mouse and pen only. Touch goes through the touch sensor, whose hold keeps phone scrolling free. */
-class MouseSensor extends PointerSensor {
-    static activators = [
-        {
-            eventName: 'onPointerDown' as const,
-            handler: ({ nativeEvent: e }: { nativeEvent: PointerEvent }) => e.pointerType !== 'touch' && e.isPrimary && e.button === 0,
-        },
-    ];
-}
+const sensors = [
+    // Mouse and pen drag after 5 px. Touch drags only after a 200 ms hold, so a swipe scrolls the phone instead.
+    PointerSensor.configure({
+        activationConstraints: (event) =>
+            event.pointerType === 'touch'
+                ? [new PointerActivationConstraints.Delay({ value: 200, tolerance: 5 })]
+                : [new PointerActivationConstraints.Distance({ value: 5 })],
+    }),
+    // Enter opens the card, Space picks it up.
+    KeyboardSensor.configure({ keyboardCodes: { ...KeyboardSensor.defaults.keyboardCodes, start: ['Space'] } }),
+];
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** Where a card sits: its column and its index there. */
-function placeOf(board: Board, issueId: UniqueIdentifier): { columnId: number; index: number } | null {
+function placeOf(board: Board, issueId: number): { columnId: number; index: number } | null {
     for (const lane of board.columns) {
         const index = lane.cards.findIndex((c) => c.issueId === issueId);
         if (index >= 0) return { columnId: lane.id, index };
     }
     return null;
-}
-
-/** The column and index a drop on `overId` means, a card or a lane's empty space. */
-function dropSpot(board: Board, activeId: UniqueIdentifier, overId: UniqueIdentifier): { columnId: number; index: number } | null {
-    const lane = board.columns.find((l) => laneDropId(l.id) === overId);
-    if (lane) {
-        const inLane = lane.cards.some((c) => c.issueId === activeId);
-        return { columnId: lane.id, index: inLane ? lane.cards.length - 1 : lane.cards.length };
-    }
-    return placeOf(board, overId);
 }
 
 /** The board: plan columns across all repos, drag to move and reorder. The filters and the open issue live in the URL. */
@@ -94,7 +74,6 @@ export function BoardView() {
     const [reposLoading, setReposLoading] = useState(true);
     const [labels, setLabels] = useState<MultiSelectOption<string>[]>([]);
     const [labelsLoading, setLabelsLoading] = useState(true);
-    const [dragged, setDragged] = useState<Card | null>(null);
     const [githubSignInNeeded, setGithubSignInNeeded] = useState(false);
 
     // The handlers read the board from here, since a drag fires several of them before React renders again.
@@ -185,67 +164,75 @@ export function BoardView() {
         else cards.current.delete(issueId);
     }, []);
 
-    const sensors = useSensors(
-        useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
-        useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 5 } }),
-        // Enter opens the card, Space picks it up.
-        useSensor(KeyboardSensor, {
-            coordinateGetter: sortableKeyboardCoordinates,
-            keyboardCodes: { start: ['Space'], cancel: ['Escape'], end: ['Space', 'Enter', 'Tab'] },
-        }),
-    );
-
-    const onDragStart = ({ active }: DragStartEvent) => {
+    const onDragStart = () => {
         const current = boardRef.current;
         if (!current) return;
         dragging.current = true;
         beforeDrag.current = current;
-        setDragged(current.columns.flatMap((l) => l.cards).find((c) => c.issueId === active.id) ?? null);
     };
 
-    // A card dragged over another column joins it at once, so the cards there make room.
-    const onDragOver = ({ active, over }: DragOverEvent) => {
+    // The card moves on screen while it is dragged, within its column and into others, so the cards there make room.
+    const onDragOver = (event: DragOverEvent, manager: DragDropManager) => {
         const current = boardRef.current;
-        if (!current || !over) return;
-        const from = placeOf(current, active.id);
-        const to = dropSpot(current, active.id, over.id);
-        if (!from || !to || from.columnId === to.columnId) return;
-        show({ ...current, columns: moveCard(current.columns, Number(active.id), to.columnId, to.index).lanes });
+        const source = event.operation.source;
+        if (!current || !source) return;
+        const issueId = Number(source.id);
+        const items = Object.fromEntries(current.columns.map((l) => [laneDropId(l.id), l.cards.map((c) => c.issueId)]));
+        const next = move(items, event);
+        if (next === items) return;
+        const lane = current.columns.find((l) => next[laneDropId(l.id)]?.includes(issueId));
+        if (!lane) return;
+        // A pointer between two lanes overlaps cards in both, and the card would swap lanes back and forth.
+        // So a pointer drag joins another lane only once the pointer is inside it. Keyboard moves go by the arrow keys.
+        // Until then the dragged card is the target, so the same card is a new target again once the pointer gets there.
+        const keyboard = event.operation.activatorEvent instanceof KeyboardEvent;
+        if (!keyboard && lane.id !== placeOf(current, issueId)?.columnId) {
+            const laneShape = manager.registry.droppables.get(laneDropId(lane.id))?.shape;
+            if (!laneShape?.containsPoint(event.operation.position.current)) {
+                queueMicrotask(() => void manager.actions.setDropTarget(source.id));
+                return;
+            }
+        }
+        show({ ...current, columns: moveCard(current.columns, issueId, lane.id, next[laneDropId(lane.id)].indexOf(issueId)).lanes });
+
+        // Once the cards have moved, the dragged card is the target again, so moving on over the same card moves it once more.
+        // dnd-kit's own optimistic sorting does this too. The board turns that plugin off, since React renders every move here.
+        // The pointer may move on while React renders, so the cards are measured anew and checked at its last spot.
+        const { collisionObserver, actions, renderer, registry } = manager;
+        collisionObserver.disable();
+        void renderer.rendering
+            .then(() => {
+                for (const droppable of registry.droppables) droppable.refreshShape();
+                return actions.setDropTarget(source.id);
+            })
+            .then(() => {
+                collisionObserver.enable();
+                collisionObserver.forceUpdate();
+            });
     };
 
-    const endDrag = () => {
+    // The board already shows the card where it was dropped. A drop saves that spot, a cancel puts the card back.
+    const onDragEnd = (event: DragEndEvent) => {
         dragging.current = false;
-        setDragged(null);
         const before = beforeDrag.current;
         beforeDrag.current = null;
-        return before;
-    };
-
-    const onDragCancel = () => {
-        const before = endDrag();
-        if (before) show(before);
-    };
-
-    const onDragEnd = ({ active, over }: DragEndEvent) => {
-        const before = endDrag();
         const current = boardRef.current;
-        if (!before || !current) return;
-        const to = over ? dropSpot(current, active.id, over.id) : null;
-        const was = placeOf(before, active.id);
-        if (!to || !was) {
+        const source = event.operation.source;
+        if (!before || !current || !source) return;
+        const issueId = Number(source.id);
+        const was = placeOf(before, issueId);
+        const now = placeOf(current, issueId);
+        if (event.canceled || !was || !now || (now.columnId === was.columnId && now.index === was.index)) {
             show(before);
             return;
         }
-        const issueId = Number(active.id);
-        const moved = moveCard(current.columns, issueId, to.columnId, to.index);
-        const now = placeOf({ ...current, columns: moved.lanes }, issueId);
-        if (now && now.columnId === was.columnId && now.index === was.index) {
-            show(before);
-            return;
-        }
+        // The index on screen counts the card itself, which is the same spot counted without it.
+        const moved = moveCard(before.columns, issueId, now.columnId, now.index);
         show({ ...current, columns: moved.lanes });
-        void save(issueId, to.columnId, moved.aboveIssueId, moved.belowIssueId, before);
+        void save(issueId, now.columnId, moved.aboveIssueId, moved.belowIssueId, before);
     };
+
+    const cardById = (id: number) => board?.columns.flatMap((l) => l.cards).find((c) => c.issueId === id);
 
     const save = async (issueId: number, columnId: number, aboveIssueId: number | null, belowIssueId: number | null, before: Board) => {
         moving.current++;
@@ -271,41 +258,34 @@ export function BoardView() {
     const returnTo = params.toString() ? `${pathname}?${params.toString()}` : pathname;
 
     return (
-        // On a wide screen the board fills the window below main's padding, so the lane row and its scrollbar stay on screen.
-        <div className="flex flex-col gap-5 min-[780px]:h-[calc(100dvh-4rem)]">
-            <div className="flex flex-wrap items-baseline justify-between gap-3">
-                <h1 ref={headingRef} tabIndex={-1} className="text-[28px] font-bold outline-none">
-                    Board
-                </h1>
-                <HeadingAside reconnecting={reconnecting}>
-                    {board && (
-                        <>
-                            {plural(board.openCount, 'open issue', 'open issues')} across {plural(board.repoCount, 'repo', 'repos')}
-                        </>
-                    )}
-                </HeadingAside>
-            </div>
+        <DragDropProvider sensors={sensors} onDragStart={onDragStart} onDragOver={onDragOver} onDragEnd={onDragEnd}>
+            {/* On a wide screen the board fills the window below main's padding, so the lane row and its scrollbar stay on screen. */}
+            <div className="flex flex-col gap-5 min-[780px]:h-[calc(100dvh-4rem)]">
+                <div className="flex flex-wrap items-baseline justify-between gap-3">
+                    <h1 ref={headingRef} tabIndex={-1} className="text-[28px] font-bold outline-none">
+                        Board
+                    </h1>
+                    <HeadingAside reconnecting={reconnecting}>
+                        {board && (
+                            <>
+                                {plural(board.openCount, 'open issue', 'open issues')} across {plural(board.repoCount, 'repo', 'repos')}
+                            </>
+                        )}
+                    </HeadingAside>
+                </div>
 
-            <BoardFilters
-                filters={filters}
-                onChange={setFilters}
-                repos={repos}
-                reposLoading={reposLoading}
-                labels={labels}
-                labelsLoading={labelsLoading}
-            />
+                <BoardFilters
+                    filters={filters}
+                    onChange={setFilters}
+                    repos={repos}
+                    reposLoading={reposLoading}
+                    labels={labels}
+                    labelsLoading={labelsLoading}
+                />
 
-            {loadError && <Alert variant="error">{loadError}</Alert>}
-            {!board && !loadError && <p className="text-sm text-gray-600">Loading...</p>}
-            {board && (
-                <DndContext
-                    sensors={sensors}
-                    collisionDetection={closestCorners}
-                    onDragStart={onDragStart}
-                    onDragOver={onDragOver}
-                    onDragEnd={onDragEnd}
-                    onDragCancel={onDragCancel}
-                >
+                {loadError && <Alert variant="error">{loadError}</Alert>}
+                {!board && !loadError && <p className="text-sm text-gray-600">Loading...</p>}
+                {board && (
                     <div className="min-h-0 flex-1 overflow-x-auto pb-2">
                         <div className="flex h-full items-start gap-4">
                             {board.columns.map((lane) => (
@@ -313,23 +293,31 @@ export function BoardView() {
                             ))}
                         </div>
                     </div>
-                    <DragOverlay>{dragged && <DraggedCard card={dragged} />}</DragOverlay>
-                </DndContext>
-            )}
+                )}
 
-            {issueParam !== null && (
-                <div className="fixed inset-y-0 right-0 z-30 flex w-full flex-col overflow-y-auto bg-white [&>section]:min-[1140px]:self-stretch shadow-[0_0_32px_rgba(17,24,39,.18)] min-[780px]:w-[520px]">
-                    <IssuePanel
-                        key={issueParam}
-                        issueId={issueParam}
-                        signInHref={signInHref(returnTo)}
-                        githubSignInNeeded={githubSignInNeeded}
-                        onGitHubSignInNeeded={() => setGithubSignInNeeded(true)}
-                        onClose={close}
-                        onChanged={() => void load(filters)}
-                    />
-                </div>
-            )}
-        </div>
+                {issueParam !== null && (
+                    <div className="fixed inset-y-0 right-0 z-30 flex w-full flex-col overflow-y-auto bg-white [&>section]:min-[1140px]:self-stretch shadow-[0_0_32px_rgba(17,24,39,.18)] min-[780px]:w-[520px]">
+                        <IssuePanel
+                            key={issueParam}
+                            issueId={issueParam}
+                            signInHref={signInHref(returnTo)}
+                            githubSignInNeeded={githubSignInNeeded}
+                            onGitHubSignInNeeded={() => setGithubSignInNeeded(true)}
+                            onClose={close}
+                            onChanged={() => void load(filters)}
+                        />
+                    </div>
+                )}
+            </div>
+            {/* The overlay leaves an empty box in the page, outside the board's layout. A dragged card floats above the page.
+                A drop lands at once, since dnd-kit starts no new drag while a drop animation runs. */}
+            <DragOverlay dropAnimation={null}>
+                {(source) => {
+                    const card = cardById(Number(source.id));
+                    return card ? <DraggedCard card={card} /> : null;
+                }}
+            </DragOverlay>
+        </DragDropProvider>
     );
 }
+
