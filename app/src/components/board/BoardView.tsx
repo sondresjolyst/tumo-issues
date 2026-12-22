@@ -89,7 +89,7 @@ export function BoardView() {
     const issueParam = Number.isSafeInteger(issueNumber) && issueNumber > 0 ? issueNumber : null;
 
     const [board, setBoard] = useState<Board | null>(null);
-    const { loadError, reconnecting, succeeded, failed } = useStaleOnError();
+    const { loadError, reconnecting, succeeded, failed } = useStaleOnError(filters);
     const [repos, setRepos] = useState<MultiSelectOption<number>[]>([]);
     const [reposLoading, setReposLoading] = useState(true);
     const [labels, setLabels] = useState<MultiSelectOption<string>[]>([]);

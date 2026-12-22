@@ -108,7 +108,7 @@ export function IssueListView() {
     const query = useMemo<IssueListQuery>(() => ({ ...filters, state, page: pageNo }), [filters, state, pageNo]);
 
     const [data, setData] = useState<IssueList | null>(null);
-    const { loadError, reconnecting, succeeded, failed } = useStaleOnError();
+    const { loadError, reconnecting, succeeded, failed } = useStaleOnError(query);
     const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
     const [columns, setColumns] = useState<BoardColumn[]>([]);
     const [repos, setRepos] = useState<MultiSelectOption<number>[]>([]);

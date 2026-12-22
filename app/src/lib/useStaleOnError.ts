@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { isUnreachable } from './request';
 
 export interface StaleOnError {
@@ -13,22 +13,29 @@ export interface StaleOnError {
 }
 
 /**
- * The state of a page's polled load. Once a load has worked, a failure to reach the server keeps the data on screen and
- * only sets `reconnecting`. A first load that fails, and any other failure, shows its error.
+ * The state of a page's polled load. Once a load for `query` has worked, a failure to reach the server keeps the data on
+ * screen and only sets `reconnecting`. A first load that fails, a load for a changed query that fails, and any other
+ * failure show the error.
  */
-export function useStaleOnError(): StaleOnError {
-    const loaded = useRef(false);
+export function useStaleOnError(query: unknown = null): StaleOnError {
+    const key = JSON.stringify(query);
+    const current = useRef(key);
+    // The query whose answer is on screen, or null before the first answer.
+    const loaded = useRef<string | null>(null);
+    useEffect(() => {
+        current.current = key;
+    }, [key]);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [reconnecting, setReconnecting] = useState(false);
 
     const succeeded = useCallback(() => {
-        loaded.current = true;
+        loaded.current = current.current;
         setLoadError(null);
         setReconnecting(false);
     }, []);
 
     const failed = useCallback((err: unknown, message: string) => {
-        if (loaded.current && isUnreachable(err)) {
+        if (loaded.current === current.current && isUnreachable(err)) {
             setReconnecting(true);
             return;
         }

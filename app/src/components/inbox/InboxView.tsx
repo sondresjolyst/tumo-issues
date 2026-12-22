@@ -52,7 +52,6 @@ export function InboxView() {
 
     const [pageNo, setPageNo] = useState(1);
     const [data, setData] = useState<InboxPage | null>(null);
-    const { loadError, reconnecting, succeeded, failed } = useStaleOnError();
     const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
     const [triaging, setTriaging] = useState(false);
     const [triageError, setTriageError] = useState<string | null>(null);
@@ -70,6 +69,7 @@ export function InboxView() {
         () => ({ repoIds, hideBots, show, page: pageNo, includeTriaged: showTriaged }),
         [repoIds, hideBots, show, pageNo, showTriaged],
     );
+    const { loadError, reconnecting, succeeded, failed } = useStaleOnError(query);
 
     // Only the newest request may show its answer, so a slow one never overwrites a later filter.
     const sequence = useRef(0);
