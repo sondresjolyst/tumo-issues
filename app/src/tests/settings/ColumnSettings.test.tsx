@@ -2,7 +2,9 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ColumnSettings } from '@/components/settings/ColumnSettings';
 import { createColumn, deleteColumn, getColumns, renameColumn, reorderColumns } from '@/services/board';
+import { getRules } from '@/services/rules';
 import { coded, columns } from '../inbox/fixtures';
+import { builtIn, customerRule } from '../rules/fixtures';
 import { stubDialog } from './dialog';
 
 vi.mock('@/services/board', () => ({
@@ -12,6 +14,7 @@ vi.mock('@/services/board', () => ({
     reorderColumns: vi.fn(),
     deleteColumn: vi.fn(),
 }));
+vi.mock('@/services/rules', async (original) => ({ ...(await original<typeof import('@/services/rules')>()), getRules: vi.fn() }));
 
 const row = (name: string) => screen.getByRole('listitem', { name });
 
@@ -24,6 +27,24 @@ describe('ColumnSettings', () => {
         vi.mocked(renameColumn).mockReset();
         vi.mocked(reorderColumns).mockReset();
         vi.mocked(deleteColumn).mockReset();
+        vi.mocked(getRules).mockReset().mockResolvedValue([builtIn]);
+    });
+
+    it('column used by a rule cannot be deleted and says why', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getRules).mockResolvedValue([builtIn, { ...customerRule, actions: [{ kind: 'MoveToColumn', label: null, columnId: 2, savedReplyId: null }] }]);
+        render(<ColumnSettings />);
+        const nextDelete = within(await screen.findByRole('listitem', { name: 'Next' })).getByRole('button', { name: 'Delete' });
+        expect(nextDelete).toBeDisabled();
+        expect(nextDelete).toHaveAccessibleDescription('Used by the rule Label customer issues');
+
+        // A rule saved after the page loaded: the refusal names it.
+        vi.mocked(deleteColumn).mockRejectedValue(Object.assign(coded('columnInRule'), { rule: 'Triage bots' }));
+        await user.click(within(row('Doing')).getByRole('button', { name: 'Delete' }));
+        await user.click(within(screen.getByRole('dialog', { name: 'Delete the Doing column' })).getByRole('button', { name: 'Delete column' }));
+        const doingDelete = within(row('Doing')).getByRole('button', { name: 'Delete' });
+        expect(doingDelete).toBeDisabled();
+        expect(doingDelete).toHaveAccessibleDescription('Used by the rule Triage bots');
     });
 
     it('inbox and done cannot be deleted and say why', async () => {

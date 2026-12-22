@@ -12,6 +12,7 @@ vi.mock('@/services/savedReplies', () => ({
     updateSavedReply: vi.fn(),
     deleteSavedReply: vi.fn(),
 }));
+vi.mock('@/services/rules', async (original) => ({ ...(await original<typeof import('@/services/rules')>()), getRules: vi.fn().mockResolvedValue([]) }));
 
 const reply = (id: number, title: string, body: string): SavedReply => ({ id, title, body, updatedAt: '2026-12-20T10:00:00Z' });
 

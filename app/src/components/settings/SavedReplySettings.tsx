@@ -3,6 +3,7 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Alert, ConfirmDialog, TextArea, TextInput } from '@sjolystinnovation/app-kit/ui';
 import { actionErrorText, errorCode } from '@/lib/actionErrors';
+import { getRules, ruleInUse } from '@/services/rules';
 import { createSavedReply, deleteSavedReply, getSavedReplies, updateSavedReply } from '@/services/savedReplies';
 import type { SavedReply } from '@/services/types';
 import { primaryButtonClass, smallButtonClass } from './classes';
@@ -91,6 +92,29 @@ function ReplyForm({ reply, onSaved, onCancel }: ReplyFormProps) {
     );
 }
 
+/** The delete of one saved reply, disabled with the reason while a rule posts the reply. */
+function DeleteReplyButton({ usedBy, onDelete }: { usedBy: string | undefined; onDelete: () => void }) {
+    const reasonId = useId();
+    return (
+        <>
+            <button
+                type="button"
+                disabled={usedBy !== undefined}
+                aria-describedby={usedBy ? reasonId : undefined}
+                onClick={onDelete}
+                className={`${smallButtonClass} text-red-700`}
+            >
+                Delete
+            </button>
+            {usedBy && (
+                <span id={reasonId} className="basis-full text-right text-xs text-gray-600">
+                    Used by the rule {usedBy}
+                </span>
+            )}
+        </>
+    );
+}
+
 /** The owner's saved replies, to pick from when replying on an issue. */
 export function SavedReplySettings() {
     const [replies, setReplies] = useState<SavedReply[] | null>(null);
@@ -100,6 +124,8 @@ export function SavedReplySettings() {
     const [deleting, setDeleting] = useState<SavedReply | null>(null);
     const [deleteBusy, setDeleteBusy] = useState(false);
     const [deleteError, setDeleteError] = useState<string | null>(null);
+    // Saved reply id to the name of a rule that posts it.
+    const [inRule, setInRule] = useState<ReadonlyMap<number, string>>(new Map());
     const openFormId = useId();
     const formOpen = editing !== null;
 
@@ -108,6 +134,19 @@ export function SavedReplySettings() {
         getSavedReplies().then(
             (list) => active && setReplies(list),
             (err: unknown) => active && setError(err instanceof Error ? err.message : 'Could not load the saved replies.'),
+        );
+        // Without the rules the delete stays open, and the API still refuses a reply a rule posts.
+        getRules().then(
+            (rules) => {
+                if (!active) return;
+                const used = new Map<number, string>();
+                for (const rule of [...rules].sort((a, b) => a.id - b.id))
+                    for (const action of rule.actions)
+                        if (action.kind === 'PostSavedReply' && action.savedReplyId !== null && !used.has(action.savedReplyId))
+                            used.set(action.savedReplyId, rule.name);
+                setInRule(used);
+            },
+            () => {},
         );
         return () => {
             active = false;
@@ -128,6 +167,12 @@ export function SavedReplySettings() {
             setReplies((list) => list?.filter((r) => r.id !== deleting.id) ?? null);
             setDeleting(null);
         } catch (err) {
+            const rule = ruleInUse(err);
+            if (errorCode(err) === 'savedReplyInRule' && rule) {
+                setInRule((m) => new Map(m).set(deleting.id, rule));
+                setDeleting(null);
+                return;
+            }
             setDeleteError(actionErrorText(err, 'Could not delete the reply.'));
         } finally {
             setDeleteBusy(false);
@@ -174,7 +219,7 @@ export function SavedReplySettings() {
                                     <div className="text-sm font-semibold wrap-anywhere text-gray-900">{r.title}</div>
                                     <div className="truncate text-xs text-gray-600">{firstLine(r.body)}</div>
                                 </div>
-                                <div className="flex gap-2">
+                                <div className="flex flex-wrap justify-end gap-x-2 gap-y-1">
                                     <button
                                         type="button"
                                         disabled={formOpen}
@@ -184,9 +229,7 @@ export function SavedReplySettings() {
                                     >
                                         Edit
                                     </button>
-                                    <button type="button" onClick={() => setDeleting(r)} className={`${smallButtonClass} text-red-700`}>
-                                        Delete
-                                    </button>
+                                    <DeleteReplyButton usedBy={inRule.get(r.id)} onDelete={() => setDeleting(r)} />
                                 </div>
                             </li>
                         ),

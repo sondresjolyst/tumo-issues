@@ -218,3 +218,58 @@ export interface RunnerStatus {
     waitingForSignIn: number;
     activeBulkRuns: BulkRunSummary[];
 }
+
+export type RuleTrigger = 'IssueOpened' | 'CommentCreated' | 'LabelAdded' | 'PullRequestMerged';
+export type AuthorKind = 'Owner' | 'Person' | 'Bot';
+export type RuleActionKind = 'AddLabel' | 'RemoveLabel' | 'MoveToColumn' | 'Close' | 'PostSavedReply' | 'MarkTriaged';
+
+/** What an event must match. An empty list or a null value matches everything. */
+export interface RuleConditions {
+    repositoryIds: number[];
+    author: AuthorKind | null;
+    labels: string[];
+    text: string | null;
+}
+
+export interface RuleAction {
+    kind: RuleActionKind;
+    label: string | null;
+    columnId: number | null;
+    savedReplyId: number | null;
+}
+
+export interface RuleRequest {
+    name: string;
+    enabled: boolean;
+    trigger: RuleTrigger;
+    triggerLabel: string | null;
+    conditions: RuleConditions;
+    actions: RuleAction[];
+}
+
+/** A rule with the number of times it acted in the last seven days. */
+export interface Rule extends RuleRequest {
+    id: number;
+    isBuiltIn: boolean;
+    runsLast7Days: number;
+}
+
+export type RuleStepStatus = 'Queued' | 'Waiting' | 'Running' | 'Done' | 'Unchanged' | 'Failed' | 'NotAttempted';
+
+/** One action of a rule run. `valueIsComment` means `value` is the comment text, not a saved reply title. */
+export interface RuleRunStep {
+    kind: RuleActionKind;
+    value: string | null;
+    status: RuleStepStatus;
+    code: string | null;
+    valueIsComment: boolean;
+}
+
+export interface RuleRun {
+    id: number;
+    repoName: string;
+    number: number;
+    issueId: number;
+    firedAt: string;
+    steps: RuleRunStep[];
+}

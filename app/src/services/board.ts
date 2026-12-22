@@ -1,6 +1,7 @@
 import { request } from '@sjolystinnovation/app-kit/api';
 import { issueFiltersToQuery, type IssueFilters } from '@/lib/issueFilters';
 import api from '@/services/api';
+import { requestNamingRule } from '@/services/rules';
 import type { Board, BoardColumn, Plan } from '@/services/types';
 
 export interface CardMoveRequest {
@@ -27,6 +28,6 @@ export const renameColumn = (id: number, name: string): Promise<BoardColumn> =>
 export const reorderColumns = (ids: number[]): Promise<BoardColumn[]> =>
     request(() => api.put<BoardColumn[]>('/board/columns/order', { ids }), 'Could not reorder the columns.');
 
-/** Deletes a column and moves its cards to another one. */
+/** Deletes a column and moves its cards to another one. A refusal for a rule that uses it names the rule. */
 export const deleteColumn = (id: number, moveTo: number): Promise<void> =>
-    request(() => api.delete(`/board/columns/${id}`, { params: { moveTo } }), 'Could not delete the column.').then(() => undefined);
+    requestNamingRule(() => api.delete(`/board/columns/${id}`, { params: { moveTo } }), 'Could not delete the column.').then(() => undefined);

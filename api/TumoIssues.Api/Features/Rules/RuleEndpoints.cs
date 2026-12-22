@@ -91,6 +91,19 @@ public sealed class RuleEndpoints : IEndpoint
         r.Actions.Select(a => new RuleActionDto(a.Kind, a.Label, a.ColumnId, a.SavedReplyId)).ToArray(),
         runs);
 
+    /// <summary>
+    /// Checks the name before the save, so a taken name answers 409 without a failed insert in the log. Saves hold
+    /// the column lock, so two saves cannot both pass the check. The unique index stays as the guard.
+    /// </summary>
+    private static Task<bool> NameTakenAsync(AppDbContext db, string name, long? exceptId, CancellationToken ct)
+    {
+        var lowered = name.Trim().ToLower();
+        // Matches the lower("Name") unique index, which a string.Equals call would not translate to.
+#pragma warning disable CA1862
+        return db.Rules.AnyAsync(r => r.Name.ToLower() == lowered && r.Id != exceptId, ct);
+#pragma warning restore CA1862
+    }
+
     private static void Apply(Rule rule, RuleRequest request, DateTimeOffset now)
     {
         rule.Name = request.Name.Trim();
@@ -180,6 +193,9 @@ public sealed class RuleEndpoints : IEndpoint
         if (!validation.IsValid)
             return validation.ToValidationProblem();
 
+        if (await NameTakenAsync(db, request.Name, null, ct))
+            return Conflict("ruleNameTaken");
+
         var now = clock.GetUtcNow();
         var rule = new Rule { CreatedAt = now };
         Apply(rule, request, now);
@@ -209,6 +225,9 @@ public sealed class RuleEndpoints : IEndpoint
         var validation = await validator.ValidateAsync(request, ct);
         if (!validation.IsValid)
             return validation.ToValidationProblem();
+
+        if (await NameTakenAsync(db, request.Name, id, ct))
+            return Conflict("ruleNameTaken");
 
         var now = clock.GetUtcNow();
         Apply(rule, request, now);

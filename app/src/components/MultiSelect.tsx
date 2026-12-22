@@ -17,6 +17,8 @@ export interface MultiSelectProps<V extends string | number> {
     onChange: (values: V[]) => void;
     /** The button text with nothing selected, such as "All repos". */
     noneText: string;
+    /** Keeps the label for screen readers only, for a row whose own text already says what is picked. */
+    hideLabel?: boolean;
 }
 
 /** A button that opens a searchable list with checkboxes. */
@@ -27,6 +29,7 @@ export function MultiSelect<V extends string | number>({
     selected: selectedProp,
     onChange,
     noneText,
+    hideLabel = false,
 }: MultiSelectProps<V>) {
     // The choice shows at once. The URL behind it updates in a later transition, and a box that waits for it flips back first.
     const propKey = selectedProp.join(',');
@@ -98,7 +101,9 @@ export function MultiSelect<V extends string | number>({
                 }
             }}
         >
-            <span id={labelId}>{label}</span>
+            <span id={labelId} className={hideLabel ? 'sr-only' : undefined}>
+                {label}
+            </span>
             <div className="relative">
                 <button
                     ref={buttonRef}
