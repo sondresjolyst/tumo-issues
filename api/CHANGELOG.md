@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.0](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.5.0...api-v0.6.0) (2026-12-22)
+
+
+### Features
+
+* **app:** fold board columns down to their header ([#35](https://github.com/sondresjolyst/tumo-issues/issues/35)) ([2e4c44f](https://github.com/sondresjolyst/tumo-issues/commit/2e4c44fc6c32502d6e747bf0dea7d05dbeb3638d))
+* **app:** show the github avatar and sort the repos table ([#34](https://github.com/sondresjolyst/tumo-issues/issues/34)) ([d2ad609](https://github.com/sondresjolyst/tumo-issues/commit/d2ad60923e95bfdf39c12153a090f5390e1e1da6))
+
+
+### Bug Fixes
+
+* **api:** tighten rule writes, the close rule and kept bulk runs ([#36](https://github.com/sondresjolyst/tumo-issues/issues/36)) ([5fde271](https://github.com/sondresjolyst/tumo-issues/commit/5fde271f37f4248776693cf7d73c917cce5de3b2))
+
 ## [0.5.0](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.4.0...api-v0.5.0) (2026-12-22)
 
 
