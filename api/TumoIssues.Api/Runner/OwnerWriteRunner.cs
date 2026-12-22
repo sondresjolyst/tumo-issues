@@ -254,6 +254,21 @@ public sealed partial class OwnerWriteRunner(
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<AppDbContext>();
 
+        // A rule switched off or deleted ends its writes, but a write queued by a rule transaction that began before
+        // the switch, or a close put back behind its comment while the switch ran, can still be queued. It ends here
+        // before the claim, so nothing of a rule that is off reaches GitHub.
+        var now = time.GetUtcNow();
+        var ruleOff = await db.OwnerWrites
+            .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Queued && w.Origin == OwnerWriteOrigin.Rule && w.RuleRunId != null
+                && !db.RuleRuns.Any(r => r.Id == w.RuleRunId && db.Rules.Any(rule => rule.Id == r.RuleId && rule.Enabled)))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.Status, OwnerWriteStatus.NotAttempted)
+                .SetProperty(w => w.Code, RuleEndpoints.RuleOff)
+                .SetProperty(w => w.EchoPending, false)
+                .SetProperty(w => w.FinishedAt, now), ct);
+        if (ruleOff == 1)
+            return RunOutcome.NotSent;
+
         // The claim commits on its own before GitHub is called, so a webhook that echoes the write sees the flag.
         var claimed = await db.OwnerWrites
             .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Queued)
