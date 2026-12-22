@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, ConfirmDialog } from '@sjolystinnovation/app-kit/ui';
 import { actionErrorText } from '@/lib/actionErrors';
 import { ageAgo } from '@/lib/time';
@@ -9,6 +9,8 @@ import type { McpConnection, McpServer } from '@/services/types';
 import { smallButtonClass } from './classes';
 
 const codeClass = 'min-w-0 flex-[1_1_240px] rounded-lg bg-gray-100 px-3 py-2 font-mono text-sm wrap-anywhere text-gray-900 select-all';
+
+const clientLabel = (c: McpConnection) => c.clientName || 'Unknown client';
 
 /** The address to add to an AI client and the clients that are connected, each with a Remove button. */
 export function McpSettings() {
@@ -20,18 +22,16 @@ export function McpSettings() {
     const [removeBusy, setRemoveBusy] = useState(false);
     const [removeError, setRemoveError] = useState<string | null>(null);
 
+    const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
     useEffect(() => {
         let active = true;
-        Promise.all([getMcpServer(), getMcpConnections()]).then(
-            ([s, list]) => {
-                if (!active) return;
-                setServer(s);
-                setConnections(list);
-            },
-            (err: unknown) => active && setError(err instanceof Error ? err.message : 'Could not load the AI connections.'),
-        );
+        const fail = (fallback: string) => (err: unknown) => active && setError(err instanceof Error ? err.message : fallback);
+        getMcpServer().then((s) => active && setServer(s), fail('Could not load the AI address.'));
+        getMcpConnections().then((list) => active && setConnections(list), fail('Could not load the AI connections.'));
         return () => {
             active = false;
+            clearTimeout(copiedTimer.current);
         };
     }, []);
 
@@ -42,6 +42,8 @@ export function McpSettings() {
         } catch {
             setCopied('failed');
         }
+        clearTimeout(copiedTimer.current);
+        copiedTimer.current = setTimeout(() => setCopied(null), 2000);
     };
 
     const confirmRemove = async () => {
@@ -65,7 +67,7 @@ export function McpSettings() {
                 AI connections
             </h2>
             {error && <Alert variant="error">{error}</Alert>}
-            {!server && !error && <p className="text-sm text-gray-600">Loading...</p>}
+            {!server && !connections && !error && <p className="text-sm text-gray-600">Loading...</p>}
             {server && (
                 <div className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3">
                     <p className="text-sm text-gray-700">Add this address to an AI client to let it work with your issues.</p>
@@ -75,7 +77,9 @@ export function McpSettings() {
                             {copied === 'done' ? 'Copied' : 'Copy'}
                         </button>
                     </div>
-                    {copied === 'failed' && <p className="text-xs text-gray-600">Could not copy. Select the address instead.</p>}
+                    <p aria-live="polite" className="h-4 text-xs text-gray-600">
+                        {copied === 'failed' ? 'Could not copy. Select the address instead.' : ''}
+                    </p>
                     <p className="text-sm text-gray-700">Claude Code:</p>
                     <code className={codeClass}>{`claude mcp add --transport http tumo-issues ${server.resourceUrl}`}</code>
                 </div>
@@ -86,9 +90,9 @@ export function McpSettings() {
             {connections && connections.length > 0 && (
                 <ul aria-label="AI clients" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
                     {connections.map((c) => (
-                        <li key={c.id} aria-label={c.clientName} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3 last:border-b-0">
+                        <li key={c.id} aria-label={clientLabel(c)} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3 last:border-b-0">
                             <div className="min-w-0 flex-[1_1_200px] text-sm text-gray-900">
-                                {c.clientName} · {c.clientHost} · connected {ageAgo(c.createdAt)} · {c.lastUsedAt ? `last used ${ageAgo(c.lastUsedAt)}` : 'not used yet'}
+                                {[clientLabel(c), c.clientHost, c.createdAt ? `connected ${ageAgo(c.createdAt)}` : 'connected at an unknown time'].filter(Boolean).join(' · ')} · {c.lastUsedAt ? `last used ${ageAgo(c.lastUsedAt)}` : 'not used yet'}
                             </div>
                             <button type="button" className={smallButtonClass} onClick={() => setRemoving(c)}>
                                 Remove
@@ -99,7 +103,7 @@ export function McpSettings() {
             )}
             {removing && (
                 <ConfirmDialog
-                    title={`Remove ${removing.clientName}?`}
+                    title={`Remove ${clientLabel(removing)}?`}
                     message="It loses access at once."
                     confirmLabel="Remove"
                     busy={removeBusy}

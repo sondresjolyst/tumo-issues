@@ -312,8 +312,8 @@ export interface McpServer {
 /** An AI client the owner has connected to the MCP server. */
 export interface McpConnection {
     id: string;
-    clientName: string;
-    clientHost: string;
-    createdAt: string;
+    clientName: string | null;
+    clientHost: string | null;
+    createdAt: string | null;
     lastUsedAt: string | null;
 }

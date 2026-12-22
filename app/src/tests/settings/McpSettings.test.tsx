@@ -51,4 +51,30 @@ describe('McpSettings', () => {
         expect(await screen.findByText('The connection changed. Try again.')).toBeVisible();
         expect(screen.getByRole('listitem', { name: 'Claude' })).toBeVisible();
     });
+
+    it('names a connection with no details', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getMcpConnections).mockResolvedValue([{ id: 'c2', clientName: null, clientHost: null, createdAt: null, lastUsedAt: null }]);
+        render(<McpSettings />);
+        const row = await screen.findByRole('listitem', { name: 'Unknown client' });
+        expect(row).toHaveTextContent('Unknown client · connected at an unknown time · not used yet');
+        await user.click(within(row).getByRole('button', { name: 'Remove' }));
+        expect(await screen.findByRole('dialog', { name: 'Remove Unknown client?' })).toBeVisible();
+    });
+
+    it('says so when the clipboard is not available', async () => {
+        const user = userEvent.setup();
+        vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue(undefined as unknown as Clipboard);
+        render(<McpSettings />);
+        await user.click(await screen.findByRole('button', { name: 'Copy' }));
+        expect(screen.getByText('Could not copy. Select the address instead.')).toBeVisible();
+        vi.restoreAllMocks();
+    });
+
+    it('still shows the address when the connections fail to load', async () => {
+        vi.mocked(getMcpConnections).mockRejectedValue(new Error('Could not load the AI connections.'));
+        render(<McpSettings />);
+        expect(await screen.findByText('https://issues-api.prod.tumogroup.com/mcp')).toBeVisible();
+        expect(screen.getByText('Could not load the AI connections.')).toBeVisible();
+    });
 });
