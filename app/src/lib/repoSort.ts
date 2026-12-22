@@ -47,7 +47,7 @@ const valueOf = (row: RepoRow, key: RepoSortKey): string | number | null => {
     }
 };
 
-const byName = (a: RepoRow, b: RepoRow) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base', numeric: true });
+const byName = (a: RepoRow, b: RepoRow) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base', numeric: true }) || a.id - b.id;
 
 /** A sorted copy. Ties go by repo name A to Z, and repos with no value come last in both directions. */
 export function sortRepos(rows: readonly RepoRow[], sort: RepoSort): RepoRow[] {
