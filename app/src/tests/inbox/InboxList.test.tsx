@@ -59,7 +59,8 @@ describe('InboxView', () => {
         expect(button).toBeDisabled();
         expect(button).toHaveAccessibleDescription('Select items to act on them');
 
-        await user.click(screen.getByRole('checkbox', { name: 'Select garge-api #133' }));
+        // The toolbar renders before the rows, so the row checkbox has to be awaited on its own.
+        await user.click(await screen.findByRole('checkbox', { name: 'Select garge-api #133' }));
         expect(button).toBeEnabled();
 
         vi.mocked(getInbox).mockClear();

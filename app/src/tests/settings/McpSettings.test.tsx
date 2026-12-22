@@ -75,6 +75,6 @@ describe('McpSettings', () => {
         vi.mocked(getMcpConnections).mockRejectedValue(new Error('Could not load the AI connections.'));
         render(<McpSettings />);
         expect(await screen.findByText('https://issues-api.prod.tumogroup.com/mcp')).toBeVisible();
-        expect(screen.getByText('Could not load the AI connections.')).toBeVisible();
+        expect(await screen.findByText('Could not load the AI connections.')).toBeVisible();
     });
 });

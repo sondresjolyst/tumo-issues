@@ -121,6 +121,7 @@ describe('IssuePanel', () => {
         vi.mocked(savePlan).mockResolvedValue({ ...plan, note: 'Check the MQTT reconnect' });
         render(<Harness />);
         const note = await screen.findByRole('textbox', { name: 'Private note' });
+        await waitFor(() => expect(note).toBeEnabled());
         expect(note).toHaveAccessibleDescription('Only you see this. It never goes to GitHub.');
 
         // Leaving it unchanged saves nothing.
@@ -144,7 +145,10 @@ describe('IssuePanel', () => {
                 }),
         );
         render(<Harness />);
-        await user.type(await screen.findByRole('textbox', { name: 'Private note' }), 'Ask for logs');
+        // The plan controls stay disabled until the columns load, which can come after the panel.
+        const note = await screen.findByRole('textbox', { name: 'Private note' });
+        await waitFor(() => expect(note).toBeEnabled());
+        await user.type(note, 'Ask for logs');
         // Choosing the column blurs the note, so its save starts first.
         await user.selectOptions(screen.getByRole('combobox', { name: 'Column' }), 'Next');
         expect(savePlan).toHaveBeenCalledTimes(1);
@@ -234,7 +238,9 @@ describe('IssuePanel', () => {
             )
             .mockRejectedValueOnce(coded('githubUnavailable'));
         render(<Harness />);
-        await user.selectOptions(await screen.findByRole('combobox', { name: 'Priority' }), 'High');
+        const priority = await screen.findByRole('combobox', { name: 'Priority' });
+        await waitFor(() => expect(priority).toBeEnabled());
+        await user.selectOptions(priority, 'High');
         await user.selectOptions(screen.getByRole('combobox', { name: 'Column' }), 'Next');
 
         answerFirst({ ...plan, priority: 'High' });
@@ -248,7 +254,9 @@ describe('IssuePanel', () => {
         const user = userEvent.setup();
         vi.mocked(savePlan).mockRejectedValueOnce(coded('planConflict')).mockResolvedValueOnce({ ...plan, priority: 'High' });
         render(<Harness />);
-        await user.selectOptions(await screen.findByRole('combobox', { name: 'Priority' }), 'High');
+        const priority = await screen.findByRole('combobox', { name: 'Priority' });
+        await waitFor(() => expect(priority).toBeEnabled());
+        await user.selectOptions(priority, 'High');
 
         await waitFor(() => expect(savePlan).toHaveBeenCalledTimes(2));
         expect(getIssue).toHaveBeenCalledTimes(2);
