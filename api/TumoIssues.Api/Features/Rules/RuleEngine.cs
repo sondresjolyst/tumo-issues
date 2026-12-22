@@ -42,7 +42,12 @@ public sealed class RuleEngine(
         {
             if (await IsEchoAsync(e, now, ct))
                 continue;
-            rules ??= await db.Rules.AsNoTracking().Where(r => r.Enabled && !r.IsBuiltIn).OrderBy(r => r.Id).ToListAsync(ct);
+            // Locked for share until the caller commits, so an edit, switch or delete of a rule waits for the writes
+            // this run queues under the rule as it is now, and then ends them.
+            rules ??= await db.Rules
+                .FromSql($"SELECT * FROM \"Rules\" WHERE \"Enabled\" AND NOT \"IsBuiltIn\" ORDER BY \"Id\" FOR SHARE")
+                .AsNoTracking()
+                .ToListAsync(ct);
             if (!rules.Any(r => r.Trigger == e.Trigger) || await SubjectOfAsync(e, ct) is not { } subject)
                 continue;
             foreach (var rule in rules.Where(r => r.Trigger == e.Trigger && Matches(r, e, subject)))

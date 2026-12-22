@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.Models;
 using TumoIssues.Api.Tests.Infrastructure;
@@ -224,6 +225,40 @@ public sealed class RuleTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var write = await _seed.WithDbAsync(db => db.OwnerWrites.AsNoTracking().SingleAsync(Ct));
         Assert.Equal((status, code), (write.Status, write.Code));
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct));
+    }
+
+    [Fact]
+    public async Task Rule_edit_waits_for_a_run_in_progress_and_ends_its_writes()
+    {
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct));
+        var repo = ReadSeed.Repo(840001, "garge-app");
+        var issue = ReadSeed.Issue(repo, 1);
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.Add(repo);
+            db.Issues.Add(issue);
+        });
+        using var client = await factory.SignedInClientAsync();
+        var request = Request("Customer", AddLabel("customer"));
+        var rule = (await (await PostAsync(client, request)).Content.ReadFromJsonAsync<RuleDto>(ReadSeed.Json, Ct))!;
+
+        // The run loaded the rule and queued its write, and its transaction is still open when the edit comes.
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await using var transaction = await db.Database.BeginTransactionAsync(Ct);
+            scope.ServiceProvider.GetRequiredService<RuleEvents>().Add(new RuleEvent(RuleTrigger.IssueOpened, "issue-opened:1", issue.Id, null, null));
+            Assert.True(await scope.ServiceProvider.GetRequiredService<RuleEngine>().FireAsync(Ct));
+
+            var edit = client.PutAsJsonAsync($"/api/rules/{rule.Id}", request with { Actions = [AddLabel("bug")] }, ReadSeed.Json, Ct);
+            await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+            await transaction.CommitAsync(Ct);
+            Assert.Equal(HttpStatusCode.OK, (await edit).StatusCode);
+        }
+
+        var write = await _seed.WithDbAsync(db => db.OwnerWrites.AsNoTracking().SingleAsync(Ct));
+        Assert.Equal((OwnerWriteStatus.NotAttempted, RuleEndpoints.RuleChanged), (write.Status, write.Code));
         await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct));
     }
 

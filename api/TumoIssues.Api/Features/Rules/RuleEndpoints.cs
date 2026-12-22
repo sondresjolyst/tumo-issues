@@ -231,6 +231,7 @@ public sealed class RuleEndpoints : IEndpoint
         long id, RuleRequest request, IValidator<RuleRequest> validator, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await LockRuleAsync(db, id, ct);
         await ColumnEndpoints.LockAsync(db, ct);
         var rule = await db.Rules.SingleOrDefaultAsync(r => r.Id == id, ct);
         if (rule is null)
@@ -282,6 +283,7 @@ public sealed class RuleEndpoints : IEndpoint
     private static async Task<IResult> DeleteAsync(long id, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        await LockRuleAsync(db, id, ct);
         var rule = await db.Rules.AsNoTracking().Where(r => r.Id == id).Select(r => new { r.IsBuiltIn }).SingleOrDefaultAsync(ct);
         if (rule is null)
             return Results.NotFound();
@@ -293,6 +295,13 @@ public sealed class RuleEndpoints : IEndpoint
         await transaction.CommitAsync(ct);
         return Results.NoContent();
     }
+
+    /// <summary>
+    /// Locks the rule's row for the rest of the transaction. A rule run holds it for share until it commits, so the
+    /// writes it queued are there for <see cref="StopWritesAsync"/>. It comes before the column lock, as in a run.
+    /// </summary>
+    private static Task<int> LockRuleAsync(AppDbContext db, long id, CancellationToken ct) =>
+        db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Rules\" WHERE \"Id\" = {id} FOR UPDATE", ct);
 
     /// <summary>
     /// Ends the GitHub writes of the rule that have not run yet, such as those waiting for the owner's next sign-in,
