@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using FluentValidation.Results;
@@ -16,9 +17,11 @@ public static class ToolResults
 
     public const string GitHubUnavailable = "GitHub is not answering. Try again in a few minutes.";
 
+    // The text goes to a model, not into HTML, so letters and quotes stay as they are instead of six-byte escapes.
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() },
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     /// <summary>The value as JSON, or <paramref name="tooLarge"/> as an error when it is over <see cref="MaxBytes"/>.</summary>
@@ -29,6 +32,9 @@ public static class ToolResults
             ? Error(tooLarge)
             : new() { Content = [new TextContentBlock { Text = json }] };
     }
+
+    /// <summary>The size of the value as answer JSON, in UTF-8 bytes.</summary>
+    public static int ByteCount<T>(T value) => Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(value, Json));
 
     public static CallToolResult Error(string text) =>
         new() { IsError = true, Content = [new TextContentBlock { Text = text }] };

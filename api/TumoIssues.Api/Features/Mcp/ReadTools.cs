@@ -87,9 +87,75 @@ public sealed class ReadTools(
             return ToolResults.Invalid(new ValidationResult(failures));
 
         return await IssueEndpoints.LoadDetailAsync(db, issueId, new CommentPage(commentLimit, commentOffset), ct) is { } detail
-            ? ToolResults.Ok(detail)
+            ? ToolResults.Ok(ShortenToFit(detail))
             : ToolResults.Error(NoIssue);
     }
+
+    /// <summary>
+    /// The issue with its longest texts, body or comments, shortened to fit <see cref="ToolResults.MaxBytes"/>,
+    /// so an agent still gets the issue and its link when the text is very long.
+    /// </summary>
+    private static IssueDetailDto ShortenToFit(IssueDetailDto detail)
+    {
+        var size = ToolResults.ByteCount(detail);
+        if (size <= ToolResults.MaxBytes)
+            return detail;
+
+        string[] texts = [detail.Body, .. detail.Comments.Select(c => c.Body)];
+        var sizes = texts.Select(t => ToolResults.ByteCount(t) - 2).ToArray();
+        var budget = ToolResults.MaxBytes - (size - sizes.Sum());
+        // A few rounds cover the marker and rounding, each one takes off what the last one still went over.
+        for (var round = 0; round < 4 && budget > 0; round++)
+        {
+            var cap = FairShare(sizes, budget);
+            var shortened = texts.Select((t, i) => sizes[i] > cap ? Shorten(t, cap) : t).ToArray();
+            var result = detail with
+            {
+                Body = shortened[0],
+                Comments = [.. detail.Comments.Select((c, i) => c with { Body = shortened[i + 1] })],
+            };
+            var over = ToolResults.ByteCount(result) - ToolResults.MaxBytes;
+            if (over <= 0)
+                return result;
+            budget -= over;
+        }
+        return detail;
+    }
+
+    private const string ShortenedMarker = "\n\n[shortened, read the issue on GitHub for the full text]";
+
+    /// <summary>The largest size each text may keep so all of them together fit the budget.</summary>
+    private static int FairShare(int[] sizes, int budget)
+    {
+        var sorted = sizes.Order().ToArray();
+        for (var i = 0; i < sorted.Length; i++)
+        {
+            var share = budget / (sorted.Length - i);
+            if (sorted[i] > share)
+                return share;
+            budget -= sorted[i];
+        }
+        return int.MaxValue;
+    }
+
+    /// <summary>The longest start of the text that, with the marker, takes at most <paramref name="maxBytes"/> as JSON.</summary>
+    private static string Shorten(string text, int maxBytes)
+    {
+        int low = 0, high = text.Length;
+        while (low < high)
+        {
+            var mid = (low + high + 1) / 2;
+            if (ToolResults.ByteCount(Cut(text, mid) + ShortenedMarker) - 2 <= maxBytes)
+                low = mid;
+            else
+                high = mid - 1;
+        }
+        return Cut(text, low) + ShortenedMarker;
+    }
+
+    /// <summary>The first <paramref name="length"/> characters, one fewer when that would split a surrogate pair.</summary>
+    private static string Cut(string text, int length) =>
+        length > 0 && char.IsHighSurrogate(text[length - 1]) ? text[..(length - 1)] : text[..length];
 
     [McpServerTool(Name = "list_issues", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Issues across repositories filtered by repository, label (any of), text in the title or #number, like the list pages. Pull requests are never included. Newest activity first, 50 a page." + NeverChanges)]

@@ -109,6 +109,29 @@ public sealed class ReadToolsTests(ApiFactory factory) : IClassFixture<ApiFactor
     }
 
     [Fact]
+    public async Task Get_issue_shortens_a_very_large_issue_instead_of_refusing_it()
+    {
+        const string Shortened = "[shortened, read the issue on GitHub for the full text]";
+        var issue = ReadSeed.Issue(RepoA, 1, edit: i => i.Body = new string('ø', 60_000));
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.Add(RepoA);
+            db.Issues.Add(issue);
+            db.Comments.Add(ReadSeed.Comment(issue, 1, 5005, new string('å', 60_000), T0));
+        });
+
+        var result = await CallAsync(t => t.GetIssue(issue.Id, 1, ct: Ct));
+
+        var detail = Value<IssueDetailDto>(result);
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(Text(result)), 1, ToolResults.MaxBytes);
+        Assert.Contains("øøø", Text(result), StringComparison.Ordinal);
+        Assert.Equal(issue.HtmlUrl, detail.HtmlUrl);
+        Assert.EndsWith(Shortened, detail.Body, StringComparison.Ordinal);
+        Assert.EndsWith(Shortened, Assert.Single(detail.Comments).Body, StringComparison.Ordinal);
+        Assert.All([detail.Body, detail.Comments[0].Body], body => Assert.InRange(body.Length, 20_000, 59_999));
+    }
+
+    [Fact]
     public async Task Too_large_results_answer_an_error_not_a_truncated_json()
     {
         var issues = Enumerable.Range(1, 120).Select(n => ReadSeed.Issue(RepoA, n, edit: i => i.Title = new string('x', 1000))).ToArray();
