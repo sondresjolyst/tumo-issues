@@ -29,9 +29,10 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
     <PackageReference Include="Serilog.AspNetCore" Version="10.0.0" />
     <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
-    <PackageReference Include="SjolystInnovation.AppKit.Auth" Version="2.3.0" />
-    <PackageReference Include="SjolystInnovation.AppKit.GitHub" Version="0.2.0" />
+    <PackageReference Include="SjolystInnovation.AppKit.Auth" Version="2.4.0" />
+    <PackageReference Include="SjolystInnovation.AppKit.GitHub" Version="0.3.0" />
     <PackageReference Include="SjolystInnovation.AppKit.Hosting" Version="2.0.1" />
+    <PackageReference Include="SjolystInnovation.AppKit.Mcp" Version="0.3.0" />
   </ItemGroup>
 
 </Project>

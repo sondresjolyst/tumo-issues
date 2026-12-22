@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using SjolystInnovation.AppKit.Auth;
+using SjolystInnovation.AppKit.Mcp;
 
 namespace TumoIssues.Api.Models;
 
@@ -33,6 +34,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     {
         base.OnModelCreating(builder);
         builder.AddAppKitRefreshTokens<User>();
+        builder.UseAppKitMcp();
         builder.Entity<User>().HasIndex(u => u.GitHubId).IsUnique();
 
         builder.Entity<Repository>(e =>

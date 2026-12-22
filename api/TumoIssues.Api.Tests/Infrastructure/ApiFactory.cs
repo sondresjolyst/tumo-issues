@@ -121,11 +121,17 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("GitHub:WebUrl", "https://github.test/");
         builder.UseSetting("GitHub:AppId", "12345");
         builder.UseSetting("GitHub:PrivateKey", AppPrivateKey);
+        builder.UseSetting("Mcp:Issuer", McpTestClient.Origin + "/");
+        builder.UseSetting("Mcp:ResourceUrl", McpTestClient.ResourceUrl);
+        builder.UseSetting("Mcp:AllowedClientHosts:0", "claude.ai");
+        builder.UseSetting("Mcp:AllowedRedirectUris:0", "http://localhost/callback");
         builder.ConfigureServices(services =>
         {
             services.AddHttpClient("GitHubOAuthClient").ConfigurePrimaryHttpMessageHandler(() => GitHub);
             services.AddHttpClient(GitHubAppClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => GitHub);
             services.AddHttpClient(GitHubUserClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => GitHub);
+            // The client resolver of AppKit.Mcp is internal, so its named client gets the stub instead.
+            services.AddHttpClient("AppKitMcp.Cimd").ConfigurePrimaryHttpMessageHandler(() => new McpTestClient.MetadataHandler());
             services.AddSingleton<TimeProvider>(Clock);
             foreach (var loop in services.Where(d => d.ServiceType == typeof(IHostedService)
                 && (d.ImplementationType == typeof(CatchUpService) || d.ImplementationType == typeof(OwnerWriteService))).ToList())
