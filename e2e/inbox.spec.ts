@@ -9,7 +9,7 @@ test('webhooks fill the inbox, and its filters and triage work', async ({ page }
     await page.clock.install();
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Inbox', level: 1 })).toBeVisible();
-    await expect(page.getByText('Nothing to triage.', { exact: false })).toBeVisible();
+    await expect(page.getByText('Nothing to triage.', { exact: true })).toBeVisible();
 
     // On a wide screen the sidebar runs the full height of the window, even when the page has little content.
     const viewport = page.viewportSize()!;
@@ -74,7 +74,7 @@ test('webhooks fill the inbox, and its filters and triage work', async ({ page }
 
     // Triaged items leave the list until Show triaged is on.
     await expect(items).toHaveCount(0);
-    await expect(page.getByText('Nothing to triage.', { exact: false })).toBeVisible();
+    await expect(page.getByText('Nothing to triage.', { exact: true })).toBeVisible();
     await shoot(page, 'inbox-switch-off');
     const showTriaged = page.getByRole('switch', { name: 'Show triaged' });
     await showTriaged.click();

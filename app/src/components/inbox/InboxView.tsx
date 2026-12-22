@@ -237,9 +237,10 @@ export function InboxView() {
                 {triageError && <Alert variant="error">{triageError}</Alert>}
                 {loadError && <Alert variant="error">{loadError}</Alert>}
                 {!data && !loadError && <p className="text-sm text-gray-600">Loading...</p>}
-                {data && data.items.length === 0 && !pastLastPage && (
+                {/* While another page loads the old answer is not shown as empty. */}
+                {data && data.page === pageNo && !pastLastPage && data.items.length === 0 && (
                     <p className="rounded-xl border border-gray-200 bg-white px-4 py-6 text-sm text-gray-600">
-                        {showTriaged ? 'No issues or comments match.' : 'Nothing to triage. Turn on Show triaged to see the triaged items.'}
+                        {showTriaged ? 'No issues or comments match.' : 'Nothing to triage.'}
                     </p>
                 )}
                 {data && data.items.length > 0 && (

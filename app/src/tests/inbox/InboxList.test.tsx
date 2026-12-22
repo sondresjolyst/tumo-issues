@@ -112,7 +112,7 @@ describe('InboxView', () => {
         const user = userEvent.setup();
         vi.mocked(getInbox).mockResolvedValue(page([]));
         renderInbox();
-        expect(await screen.findByText(/Nothing to triage\./)).toBeInTheDocument();
+        expect(await screen.findByText('Nothing to triage.')).toBeInTheDocument();
 
         await user.click(screen.getByRole('switch', { name: 'Show triaged' }));
         expect(await screen.findByText('No issues or comments match.')).toBeInTheDocument();
