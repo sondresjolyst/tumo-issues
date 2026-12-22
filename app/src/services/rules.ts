@@ -1,4 +1,4 @@
-import { request } from '@sjolystinnovation/app-kit/api';
+import { request } from '@/lib/request';
 import type { StatusMessages } from '@sjolystinnovation/app-kit/api';
 import api from '@/services/api';
 import type { Rule, RuleRequest, RuleRun } from '@/services/types';

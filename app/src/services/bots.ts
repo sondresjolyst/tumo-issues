@@ -1,4 +1,4 @@
-import { request } from '@sjolystinnovation/app-kit/api';
+import { request } from '@/lib/request';
 import api from '@/services/api';
 import type { Bot } from '@/services/types';
 

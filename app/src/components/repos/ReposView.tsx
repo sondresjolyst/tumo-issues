@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from '@sjolystinnovation/app-kit/ui';
+import { HeadingAside } from '@/components/HeadingAside';
+import { useStaleOnError } from '@/lib/useStaleOnError';
+import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { getRepos, getStatus } from '@/services/repos';
 import type { RepoList, SyncStatusDto } from '@/services/types';
 import { RepoTable } from './RepoTable';
@@ -24,7 +27,7 @@ export function ReposView() {
         list: RepoList;
         status: SyncStatusDto;
     } | null>(null);
-    const [error, setError] = useState<string | null>(null);
+    const { loadError: error, reconnecting, succeeded, failed } = useStaleOnError();
     const [now, setNow] = useState(() => Date.now());
 
     // Only the newest request may show its answer.
@@ -35,36 +38,17 @@ export function ReposView() {
             const [list, status] = await Promise.all([getRepos(), getStatus()]);
             if (mine !== sequence.current) return;
             setData({ list, status });
-            setError(null);
+            succeeded();
             setNow(Date.now());
         } catch (err) {
             if (mine !== sequence.current) return;
-            setError(err instanceof Error ? err.message : 'Could not load the repos.');
+            failed(err, err instanceof Error ? err.message : 'Could not load the repos.');
         }
-    }, []);
+    }, [succeeded, failed]);
 
     // Loads now and every 60 s while the tab is visible.
-    useEffect(() => {
-        let timer: ReturnType<typeof setInterval> | undefined;
-        const start = () => {
-            void load();
-            timer = setInterval(() => void load(), POLL_MS);
-        };
-        const stop = () => {
-            clearInterval(timer);
-            timer = undefined;
-        };
-        const onVisibility = () => {
-            stop();
-            if (document.visibilityState === 'visible') start();
-        };
-        if (document.visibilityState === 'visible') start();
-        document.addEventListener('visibilitychange', onVisibility);
-        return () => {
-            stop();
-            document.removeEventListener('visibilitychange', onVisibility);
-        };
-    }, [load]);
+    const poll = useCallback(() => void load(), [load]);
+    useVisiblePolling(poll, POLL_MS);
 
     // Relative times move on every minute without a fetch.
     useEffect(() => {
@@ -78,7 +62,7 @@ export function ReposView() {
         <div className="flex flex-col gap-5">
             <div className="flex flex-wrap items-baseline justify-between gap-3">
                 <h1 className="text-[28px] font-bold">Repos</h1>
-                {data && !empty && <SyncStatus status={data.status} now={now} />}
+                <HeadingAside reconnecting={reconnecting}>{data && !empty && <SyncStatus status={data.status} now={now} />}</HeadingAside>
             </div>
 
             {error && (

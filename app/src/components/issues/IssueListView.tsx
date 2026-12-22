@@ -13,6 +13,7 @@ import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { toggleIds } from '@/lib/selection';
 import { useBulkRunFollow } from '@/lib/useBulkRunFollow';
 import { useEscapeClose } from '@/lib/useEscapeClose';
+import { useStaleOnError } from '@/lib/useStaleOnError';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { issueFiltersToParams, parseIssueFilters, type IssueFilters } from '@/lib/issueFilters';
 import { signInHref } from '@/lib/returnTo';
@@ -23,6 +24,7 @@ import { getRepoLabels, getRepos } from '@/services/repos';
 import { useRunnerStatus } from '@/services/runnerStatus';
 import type { BoardColumn, BulkResult, BulkRun, IssueList, IssueListState, IssueRow } from '@/services/types';
 import { useRefreshUntriaged } from '@/services/untriaged';
+import { HeadingAside } from '@/components/HeadingAside';
 import { BulkBar } from './BulkBar';
 import { BulkResults, CLOSED_OUTSIDE_DONE, isDone, type NamedBulkResult } from './BulkResults';
 import { IssueTable, rowName } from './IssueTable';
@@ -106,7 +108,7 @@ export function IssueListView() {
     const query = useMemo<IssueListQuery>(() => ({ ...filters, state, page: pageNo }), [filters, state, pageNo]);
 
     const [data, setData] = useState<IssueList | null>(null);
-    const [loadError, setLoadError] = useState<string | null>(null);
+    const { loadError, reconnecting, succeeded, failed } = useStaleOnError();
     const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
     const [columns, setColumns] = useState<BoardColumn[]>([]);
     const [repos, setRepos] = useState<MultiSelectOption<number>[]>([]);
@@ -142,15 +144,15 @@ export function IssueListView() {
             const list = await listIssues(q);
             if (mine !== sequence.current) return;
             setData(list);
-            setLoadError(null);
+            succeeded();
             // Only issues on screen stay selected, so an action never reaches one the owner cannot see.
             const shown = new Set(list.items.map((r) => r.id));
             setSelected((current) => new Set([...current].filter((id) => shown.has(id))));
         } catch (err) {
             if (mine !== sequence.current) return;
-            setLoadError(err instanceof Error ? err.message : 'Could not load the issues.');
+            failed(err, err instanceof Error ? err.message : 'Could not load the issues.');
         }
-    }, []);
+    }, [succeeded, failed]);
 
     // Loads now and every 30 s while the tab is visible.
     const poll = useCallback(() => void load(query), [load, query]);
@@ -368,7 +370,7 @@ export function IssueListView() {
                     <h1 ref={headingRef} tabIndex={-1} className="text-[28px] font-bold wrap-anywhere outline-none">
                         {headingOf(filters, repoName)}
                     </h1>
-                    {data && <div className="text-sm text-gray-600">{plural(data.total, 'issue', 'issues')}</div>}
+                    <HeadingAside reconnecting={reconnecting}>{data && plural(data.total, 'issue', 'issues')}</HeadingAside>
                 </div>
 
                 <BoardFilters

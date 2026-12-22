@@ -1,4 +1,4 @@
-import { request } from '@sjolystinnovation/app-kit/api';
+import { request } from '@/lib/request';
 import { issueFiltersToQuery, type IssueFilters } from '@/lib/issueFilters';
 import api from '@/services/api';
 import { requestNamingRule } from '@/services/rules';
