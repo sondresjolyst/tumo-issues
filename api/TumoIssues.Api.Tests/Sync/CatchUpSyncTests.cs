@@ -162,6 +162,35 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
     }
 
     [Fact]
+    public async Task Backfill_skips_removed_and_archived_repos()
+    {
+        Serve(RepoA, []);
+        Serve(RepoB, []);
+        await RunAtAsync(T0);
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            foreach (var repo in new[] { RepoA, RepoB })
+            {
+                var issue = Issue(repo, 1, OwnerUser, T0.AddHours(1));
+                db.Issues.Add(new Issue
+                {
+                    Id = issue.Id, RepositoryId = repo.Id, Number = 1, Title = issue.Title, State = IssueState.Open,
+                    AuthorId = OwnerUser.Id, AuthorLogin = OwnerUser.Login, CreatedAt = issue.CreatedAt,
+                    UpdatedAt = issue.CreatedAt, LastOtherActivityAt = IssueWriter.NoOtherActivity, HtmlUrl = issue.HtmlUrl,
+                });
+            }
+            await db.SaveChangesAsync(Ct);
+            await db.Repositories.Where(r => r.Id == RepoA.Id).ExecuteUpdateAsync(s => s.SetProperty(r => r.RemovedAt, T0.AddHours(2)), Ct);
+            await db.Repositories.Where(r => r.Id == RepoB.Id).ExecuteUpdateAsync(s => s.SetProperty(r => r.Archived, true), Ct);
+        }
+
+        await BackfillAsync();
+
+        Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
+    }
+
+    [Fact]
     public async Task Run_forgets_webhook_deliveries_older_than_a_week()
     {
         Guid old = Guid.NewGuid(), recent = Guid.NewGuid();

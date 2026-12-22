@@ -19,7 +19,8 @@ public static class OwnerIssueBackfill
         var missing = await (
             from i in db.Issues
             join s in db.SyncStates on i.RepositoryId equals s.RepositoryId
-            where ownerIds.Contains(i.AuthorId) && !i.IsPullRequest && i.State == IssueState.Open && i.DeletedAt == null
+            join r in db.Repositories on i.RepositoryId equals r.Id
+            where r.RemovedAt == null && !r.Archived && ownerIds.Contains(i.AuthorId) && !i.IsPullRequest && i.State == IssueState.Open && i.DeletedAt == null
                 && s.FirstSyncedAt != null && i.CreatedAt >= s.FirstSyncedAt
                 && !db.InboxEntries.Any(e => e.IssueId == i.Id && e.CommentId == null)
             select new { i.Id, i.AuthorId, i.AuthorLogin, i.CreatedAt })

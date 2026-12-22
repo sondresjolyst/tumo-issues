@@ -93,7 +93,8 @@ await using (var scope = app.Services.CreateAsyncScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     await PullRequestLinks.RebuildAsync(db, CancellationToken.None);
-    await OwnerIssueBackfill.RunAsync(db, owner.CurrentValue, CancellationToken.None);
+    // A webhook can store the same entry meanwhile.
+    await db.RetryOnUniqueViolationAsync(() => OwnerIssueBackfill.RunAsync(db, owner.CurrentValue, CancellationToken.None));
 }
 
 app.UseAppKitForwardedHeaders();

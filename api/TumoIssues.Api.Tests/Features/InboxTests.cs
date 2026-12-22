@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using TumoIssues.Api.Features.Inbox;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Tests.Fakes;
 using TumoIssues.Api.Tests.Infrastructure;
 using Xunit;
 
@@ -134,6 +135,22 @@ public sealed class InboxTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         Assert.Equal(["repo-a", "repo-c"], page.Items.Select(i => i.RepoName).Order());
         Assert.Equal(2, page.UntriagedCount);
         Assert.Equal(3, page.RepoCount);
+    }
+
+    [Fact]
+    public async Task Owner_is_never_a_first_time_actor()
+    {
+        var issue = ReadSeed.Issue(RepoA, 1, FakeGitHub.Owner.Id);
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.Add(RepoA);
+            db.Issues.Add(issue);
+            db.InboxEntries.Add(ReadSeed.Entry(issue, issue.CreatedAt, FakeGitHub.Owner.Id));
+        });
+
+        var page = await GetAsync();
+
+        Assert.False(Assert.Single(page.Items).ActorIsFirstTime);
     }
 
     [Fact]

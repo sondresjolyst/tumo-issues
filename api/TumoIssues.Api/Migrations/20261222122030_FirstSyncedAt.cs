@@ -17,17 +17,15 @@ public partial class _20261222122030_FirstSyncedAt : Migration
             type: "timestamp with time zone",
             nullable: true);
 
-        // The first sync time was not kept before. The first sync creates no inbox entries, so a repository's
-        // earliest entry comes after it. A repository with no entries takes the earliest entry of any repository,
-        // because the first run synced every repository, and the last sync when there are no entries at all.
+        // The first sync time was not kept before. The first run synced every repository and the first sync creates
+        // no inbox entries, so the earliest entry of any repository comes just after it. A repository's own earliest
+        // entry can come much later, because the owner's activity made no entries. With no entries at all the last
+        // sync is used.
         migrationBuilder.Sql(
             """
-            UPDATE "SyncStates" AS s
-            SET "FirstSyncedAt" = COALESCE(
-                (SELECT min(e."OccurredAt") FROM "InboxEntries" e JOIN "Issues" i ON i."Id" = e."IssueId" WHERE i."RepositoryId" = s."RepositoryId"),
-                (SELECT min(e."OccurredAt") FROM "InboxEntries" e),
-                s."LastSyncedAt")
-            WHERE s."LastSyncedAt" IS NOT NULL;
+            UPDATE "SyncStates"
+            SET "FirstSyncedAt" = COALESCE((SELECT min("OccurredAt") FROM "InboxEntries"), "LastSyncedAt")
+            WHERE "LastSyncedAt" IS NOT NULL;
             """);
     }
 
