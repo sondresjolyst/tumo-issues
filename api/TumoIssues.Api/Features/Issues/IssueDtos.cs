@@ -12,7 +12,13 @@ public sealed record PlanDto(long ColumnId, long? PreviousColumnId, Priority Pri
 /// <summary>A pull request that closes the issue. <see cref="State"/> is <c>open</c>, <c>merged</c> or <c>closed</c>.</summary>
 public sealed record LinkedPullRequestDto(int Number, string Title, string State, string HtmlUrl, string AuthorLogin);
 
-/// <summary>The issue with its comments. <see cref="Plan"/> is null until the issue has been planned.</summary>
+/// <summary>A page of an issue's comments, newest first.</summary>
+public sealed record CommentPage(int Limit, int Offset);
+
+/// <summary>
+/// The issue with its comments. <see cref="Plan"/> is null until the issue has been planned. <see cref="CommentCount"/>
+/// counts all comments, also those a <see cref="CommentPage"/> left out.
+/// </summary>
 public sealed record IssueDetailDto(
     long Id,
     long RepositoryId,
@@ -28,4 +34,5 @@ public sealed record IssueDetailDto(
     IssueLabelDto[] Labels,
     CommentDto[] Comments,
     PlanDto? Plan,
-    LinkedPullRequestDto[] LinkedPullRequests);
+    LinkedPullRequestDto[] LinkedPullRequests,
+    int CommentCount);

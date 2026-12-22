@@ -11,7 +11,10 @@ public sealed class LabelEndpoints : IEndpoint
 {
     public void Map(IEndpointRouteBuilder app) => app.MapGet("/api/labels", GetAsync);
 
-    private static async Task<IResult> GetAsync(AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetAsync(AppDbContext db, CancellationToken ct) => Results.Ok(await LoadAsync(db, ct));
+
+    /// <summary>The label groups by name.</summary>
+    public static async Task<LabelGroupDto[]> LoadAsync(AppDbContext db, CancellationToken ct)
     {
         var rows = await (
             from i in Visibility.ListedIssues(db)
@@ -30,6 +33,6 @@ public sealed class LabelEndpoints : IEndpoint
             .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(g => g.Name, StringComparer.Ordinal)
             .ToArray();
-        return Results.Ok(groups);
+        return groups;
     }
 }

@@ -21,7 +21,8 @@ public static class McpSetup
             o.AllowAnyActiveUser = true;
             o.Language = "en";
         }, isActive);
-        services.AddAppKitMcpServer(o => o.ServerInstructions = McpServerTexts.Instructions);
+        services.AddAppKitMcpServer(o => o.ServerInstructions = McpServerTexts.Instructions)
+            .WithTools<ReadTools>();
         services.AddAuthorizationBuilder()
             .AddPolicy(OwnerPolicy, p => p
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)

@@ -10,15 +10,19 @@ public sealed class BulkRunEndpoints : IEndpoint
     public void Map(IEndpointRouteBuilder app) =>
         app.MapGet("/api/bulk-runs/{id:long}", GetAsync);
 
-    private static async Task<IResult> GetAsync(long id, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetAsync(long id, AppDbContext db, CancellationToken ct) =>
+        await LoadAsync(db, id, ct) is { } run ? Results.Ok(run) : Results.NotFound();
+
+    /// <summary>The run with its results, or null when no run has that ID.</summary>
+    public static async Task<BulkRunDto?> LoadAsync(AppDbContext db, long id, CancellationToken ct)
     {
         if (await db.BulkRuns.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct) is not { } run)
-            return Results.NotFound();
+            return null;
         var writes = await db.OwnerWrites.AsNoTracking()
             .Where(w => w.BulkRunId == id)
             .OrderBy(w => w.Position)
             .ToListAsync(ct);
-        return Results.Ok(Dto(run, writes));
+        return Dto(run, writes);
     }
 
     /// <summary>The run with one result per issue, in request order.</summary>

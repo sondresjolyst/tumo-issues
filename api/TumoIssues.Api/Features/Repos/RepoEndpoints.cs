@@ -33,7 +33,11 @@ public sealed class RepoEndpoints : IEndpoint
         app.MapGet("/api/repos/{id:long}/labels", LabelsAsync);
     }
 
-    private static async Task<IResult> ListAsync(AppDbContext db, TimeProvider clock, CancellationToken ct)
+    private static async Task<IResult> ListAsync(AppDbContext db, TimeProvider clock, CancellationToken ct) =>
+        Results.Ok(await LoadAsync(db, clock, ct));
+
+    /// <summary>The listed repositories by name with their counts, and the totals.</summary>
+    public static async Task<RepoListDto> LoadAsync(AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var repos = await db.Repositories
             .Where(r => r.RemovedAt == null && !r.Archived && r.HasIssues)
@@ -87,21 +91,38 @@ public sealed class RepoEndpoints : IEndpoint
         }).ToArray();
 
         var totals = new RepoTotalsDto(rows.Sum(r => r.Open), rows.Sum(r => r.Untriaged), rows.Sum(r => r.NoReply), rows.Length);
-        return Results.Ok(new RepoListDto(totals, rows));
+        return new RepoListDto(totals, rows);
     }
 
     private static async Task<IResult> LabelsAsync(
         long id, AppDbContext db, IGitHubAppClient github, IMemoryCache cache, CancellationToken ct)
     {
+        try
+        {
+            return await LoadLabelsAsync(db, github, cache, id, ct) is { } labels ? Results.Ok(labels) : Results.NotFound();
+        }
+        catch (GitHubUnavailableException)
+        {
+            return Results.Json(new { code = GitHubErrors.Unavailable }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+    }
+
+    /// <summary>
+    /// The labels a repository has on GitHub by name, cached for a few minutes. Null when the repository is removed
+    /// or gone from GitHub. Throws <see cref="GitHubUnavailableException"/> when GitHub does not answer.
+    /// </summary>
+    public static async Task<IssueLabelDto[]?> LoadLabelsAsync(
+        AppDbContext db, IGitHubAppClient github, IMemoryCache cache, long repositoryId, CancellationToken ct)
+    {
         var fullName = await db.Repositories
-            .Where(r => r.Id == id && r.RemovedAt == null)
+            .Where(r => r.Id == repositoryId && r.RemovedAt == null)
             .Select(r => r.FullName)
             .SingleOrDefaultAsync(ct);
         if (fullName is null)
-            return Results.NotFound();
+            return null;
 
-        if (cache.TryGetValue(CacheKey(id), out IssueLabelDto[]? cached) && cached is not null)
-            return Results.Ok(cached);
+        if (cache.TryGetValue(CacheKey(repositoryId), out IssueLabelDto[]? cached) && cached is not null)
+            return cached;
 
         try
         {
@@ -109,16 +130,12 @@ public sealed class RepoEndpoints : IEndpoint
                 .OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase)
                 .Select(l => new IssueLabelDto(l.Name, l.Color))
                 .ToArray();
-            cache.Set(CacheKey(id), labels, LabelsCacheTime);
-            return Results.Ok(labels);
-        }
-        catch (GitHubUnavailableException)
-        {
-            return Results.Json(new { code = "githubUnavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            cache.Set(CacheKey(repositoryId), labels, LabelsCacheTime);
+            return labels;
         }
         catch (GitHubRepositoryGoneException)
         {
-            return Results.NotFound();
+            return null;
         }
     }
 

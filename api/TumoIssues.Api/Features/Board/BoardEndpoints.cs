@@ -52,7 +52,11 @@ public sealed class BoardEndpoints : IEndpoint
         where i.State == IssueState.Open || (c.Role == BoardColumnRole.Done && i.ClosedAt >= closedSince)
         select new ShownCard { Plan = p, Issue = i };
 
-    private static async Task<IResult> GetAsync([AsParameters] IssueFilterQuery query, AppDbContext db, TimeProvider clock, CancellationToken ct)
+    private static async Task<IResult> GetAsync([AsParameters] IssueFilterQuery query, AppDbContext db, TimeProvider clock, CancellationToken ct) =>
+        Results.Ok(await LoadAsync(db, clock, query, ct));
+
+    /// <summary>The board for a valid <paramref name="query"/>: every column in order with its cards by rank.</summary>
+    public static async Task<BoardDto> LoadAsync(AppDbContext db, TimeProvider clock, IssueFilterQuery query, CancellationToken ct)
     {
         var closedSince = clock.GetUtcNow() - ClosedShownFor;
         var cards = await (
@@ -86,7 +90,7 @@ public sealed class BoardEndpoints : IEndpoint
             return new BoardLaneDto(c.Id, c.Name, c.Role, lane.Length, lane);
         }).ToArray();
         var open = cards.Where(c => c.State == IssueState.Open).ToList();
-        return Results.Ok(new BoardDto(lanes, open.Count, open.Select(c => c.RepositoryId).Distinct().Count()));
+        return new BoardDto(lanes, open.Count, open.Select(c => c.RepositoryId).Distinct().Count());
     }
 
     /// <summary>Progress for the issues that have a linked pull request open, from one grouped query.</summary>
