@@ -109,9 +109,18 @@ public sealed class BoardEndpoints : IEndpoint
         return counts.Where(c => c.Open > 0).ToDictionary(c => c.IssueId, c => new PullRequestProgressDto(c.Merged, c.Open + c.Merged));
     }
 
-    private static IResult Conflict(string code) => Results.Json(new { code }, statusCode: StatusCodes.Status409Conflict);
-
     private static async Task<IResult> MoveAsync(long issueId, CardMoveRequest request, AppDbContext db, BoardRanks ranks, CancellationToken ct)
+    {
+        var moved = await MoveCardAsync(db, ranks, issueId, request, ct);
+        return moved.Value is { } plan ? Results.Ok(plan) : Outcome.Refusal(moved.Code!);
+    }
+
+    /// <summary>
+    /// Puts the issue's card between the two neighbours the owner saw, making a card when it has none. Refuses with
+    /// <c>notFound</c> for an unknown issue or column, <c>boardConflict</c> when the neighbours no longer hold and
+    /// <c>planConflict</c> when the card changed at the same moment.
+    /// </summary>
+    public static async Task<Outcome<PlanDto>> MoveCardAsync(AppDbContext db, BoardRanks ranks, long issueId, CardMoveRequest request, CancellationToken ct)
     {
         var target = await (
             from i in db.Issues
@@ -119,9 +128,9 @@ public sealed class BoardEndpoints : IEndpoint
             where i.Id == issueId && !i.IsPullRequest && i.DeletedAt == null && r.RemovedAt == null
             select i.Id).AnyAsync(ct);
         if (!target || !await db.BoardColumns.AnyAsync(c => c.Id == request.ColumnId, ct))
-            return Results.NotFound();
+            return Outcome<PlanDto>.Fail(Outcome.NotFound);
         if (request.AboveIssueId == issueId || request.BelowIssueId == issueId)
-            return Conflict("boardConflict");
+            return Outcome<PlanDto>.Fail(Outcome.BoardConflict);
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         try
@@ -129,12 +138,12 @@ public sealed class BoardEndpoints : IEndpoint
             var neighbourIds = new[] { request.AboveIssueId, request.BelowIssueId }.OfType<long>().ToArray();
             var neighbours = await db.PlanItems.Where(p => neighbourIds.Contains(p.IssueId) && p.ColumnId == request.ColumnId).ToListAsync(ct);
             if (neighbours.Count != neighbourIds.Distinct().Count())
-                return Conflict("boardConflict");
+                return Outcome<PlanDto>.Fail(Outcome.BoardConflict);
             var above = neighbours.SingleOrDefault(p => p.IssueId == request.AboveIssueId);
             var below = neighbours.SingleOrDefault(p => p.IssueId == request.BelowIssueId);
 
             if (await RankBetweenAsync(request.ColumnId, above, below, ranks, ct) is not { } rank)
-                return Conflict("boardConflict");
+                return Outcome<PlanDto>.Fail(Outcome.BoardConflict);
 
             var plan = await db.PlanItems.SingleOrDefaultAsync(p => p.IssueId == issueId, ct);
             if (plan is null)
@@ -148,17 +157,17 @@ public sealed class BoardEndpoints : IEndpoint
             plan.Rank = rank;
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
-            return Results.Ok(new PlanDto(plan.ColumnId, plan.PreviousColumnId, plan.Priority, plan.Note, plan.Rank));
+            return Outcome<PlanDto>.Ok(new PlanDto(plan.ColumnId, plan.PreviousColumnId, plan.Priority, plan.Note, plan.Rank));
         }
         catch (DbUpdateException ex) when (ex is DbUpdateConcurrencyException || UniqueViolationRetry.ConstraintOf(ex) is not null)
         {
             // A card changed meanwhile, or the sync added the same plan at the same moment, so the owner moves it again.
-            return Conflict("planConflict");
+            return Outcome<PlanDto>.Fail(Outcome.PlanConflict);
         }
         catch (DbUpdateException ex) when (UniqueViolationRetry.IsForeignKeyViolation(ex))
         {
             // The column was deleted meanwhile, so the owner sees the board as it is now.
-            return Conflict("boardConflict");
+            return Outcome<PlanDto>.Fail(Outcome.BoardConflict);
         }
     }
 

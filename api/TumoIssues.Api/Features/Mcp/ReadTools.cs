@@ -40,6 +40,8 @@ public sealed class ReadTools(
 
     public const string NoIssue = "No issue with that ID. Pull requests and deleted issues are not shown.";
 
+    public const string BoardTooLarge = "The board is too large. Filter it by repoIds or labels.";
+
     private const string NeverChanges = " It never changes anything.";
     private const string RepoIdsHelp = "Only issues in these repositories, by ID from list_repos. At most 200.";
     private const string LabelsHelp = "Only issues with any of these labels. Case does not matter.";
@@ -57,6 +59,9 @@ public sealed class ReadTools(
         [Description("The page, from 1.")] int? page = null,
         CancellationToken ct = default)
     {
+        // The inbox query takes the IDs as one text, so its own message would not fit a list.
+        if (repoIds?.Length > IssueFilters.MaxRepoIds)
+            return ToolResults.Invalid(new ValidationResult([new ValidationFailure(nameof(repoIds), $"At most {IssueFilters.MaxRepoIds} repositories.")]));
         var query = new InboxQuery(repoIds is null ? null : string.Join(',', repoIds), hideBots, show, page, includeTriaged);
         var validation = await inboxValidator.ValidateAsync(query, ct);
         if (!validation.IsValid)
@@ -119,7 +124,7 @@ public sealed class ReadTools(
         var validation = await filterValidator.ValidateAsync(query, ct);
         if (!validation.IsValid)
             return ToolResults.Invalid(validation);
-        return ToolResults.Ok(await BoardEndpoints.LoadAsync(db, clock, query, ct));
+        return ToolResults.Ok(await BoardEndpoints.LoadAsync(db, clock, query, ct), BoardTooLarge);
     }
 
     [McpServerTool(Name = "list_columns", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
@@ -134,7 +139,7 @@ public sealed class ReadTools(
     public async Task<CallToolResult> ListRepos(CancellationToken ct = default) =>
         ToolResults.Ok(await RepoEndpoints.LoadAsync(db, clock, ct));
 
-    [McpServerTool(Name = "list_labels", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [McpServerTool(Name = "list_labels", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = true)]
     [Description("Labels grouped by name across repositories with open counts, or the labels one repository has, for add_label." + NeverChanges)]
     [Authorize(Policy = AppKitMcpPolicies.Read)]
     public async Task<CallToolResult> ListLabels(
@@ -151,7 +156,7 @@ public sealed class ReadTools(
         }
         catch (GitHubUnavailableException)
         {
-            return ToolResults.Error("GitHub is not answering. Try again in a few minutes.");
+            return ToolResults.Error(ToolResults.GitHubUnavailable);
         }
     }
 

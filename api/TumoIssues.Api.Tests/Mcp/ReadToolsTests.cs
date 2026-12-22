@@ -121,7 +121,7 @@ public sealed class ReadToolsTests(ApiFactory factory) : IClassFixture<ApiFactor
 
         var result = await CallAsync(t => t.GetBoard(ct: Ct));
 
-        Assert.Equal("The result is too large. Ask for a smaller page or fewer comments.", Error(result));
+        Assert.Equal("The board is too large. Filter it by repoIds or labels.", Error(result));
     }
 
     [Fact]
@@ -144,8 +144,10 @@ public sealed class ReadToolsTests(ApiFactory factory) : IClassFixture<ApiFactor
     {
         var repoIds = Enumerable.Range(1, 201).Select(n => (long)n).ToArray();
 
-        var result = await CallAsync(t => t.ListIssues(repoIds, ct: Ct));
+        var issues = await CallAsync(t => t.ListIssues(repoIds, ct: Ct));
+        var inbox = await CallAsync(t => t.ListInbox(repoIds, ct: Ct));
 
-        Assert.Contains("repoIds: At most 200 repositories.", Error(result).Split('\n'));
+        Assert.Contains("repoIds: At most 200 repositories.", Error(issues).Split('\n'));
+        Assert.Equal("repoIds: At most 200 repositories.", Error(inbox));
     }
 }

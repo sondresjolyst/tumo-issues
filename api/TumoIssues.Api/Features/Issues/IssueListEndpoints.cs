@@ -70,7 +70,7 @@ public sealed class IssueListEndpoints : IEndpoint
         var rows = await (
             from i in issues
             join r in db.Repositories on i.RepositoryId equals r.Id
-            let plan = db.PlanItems.FirstOrDefault(p => p.IssueId == i.Id)
+            let plan = db.PlanItems.Where(p => p.IssueId == i.Id).OrderBy(p => p.IssueId).FirstOrDefault()
             orderby i.UpdatedAt descending, i.Id descending
             select new
             {

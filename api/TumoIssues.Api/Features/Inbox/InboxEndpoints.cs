@@ -153,10 +153,16 @@ public sealed class InboxEndpoints : IEndpoint
 
     private static async Task<IResult> TriageAsync(TriageRequest request, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
-        var now = clock.GetUtcNow();
-        await db.InboxEntries
-            .Where(e => request.Ids.Contains(e.Id) && e.TriagedAt == null)
-            .ExecuteUpdateAsync(s => s.SetProperty(e => e.TriagedAt, now), ct);
+        await TriageEntriesAsync(db, clock, request.Ids, ct);
         return Results.NoContent();
+    }
+
+    /// <summary>Marks the untriaged entries among <paramref name="ids"/> triaged and returns how many changed.</summary>
+    public static Task<int> TriageEntriesAsync(AppDbContext db, TimeProvider clock, long[] ids, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        return db.InboxEntries
+            .Where(e => ids.Contains(e.Id) && e.TriagedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.TriagedAt, now), ct);
     }
 }

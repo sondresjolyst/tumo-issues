@@ -22,7 +22,8 @@ public static class McpSetup
             o.Language = "en";
         }, isActive);
         services.AddAppKitMcpServer(o => o.ServerInstructions = McpServerTexts.Instructions)
-            .WithTools<ReadTools>();
+            .WithTools<ReadTools>()
+            .WithTools<WriteTools>();
         services.AddAuthorizationBuilder()
             .AddPolicy(OwnerPolicy, p => p
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)

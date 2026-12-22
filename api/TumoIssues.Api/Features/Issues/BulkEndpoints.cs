@@ -68,6 +68,24 @@ public sealed class BulkEndpoints : IEndpoint
     private static async Task<IResult> BulkAsync(
         BulkRequest request, AppDbContext db, IOwnerWriteSignal ownerWrites, BoardRanks ranks, TimeProvider clock, CancellationToken ct)
     {
+        var started = await StartAsync(request, db, ownerWrites, ranks, clock, ct);
+        return started.Value switch
+        {
+            { Id: { } runId } run => Results.Accepted($"/api/bulk-runs/{runId}", run),
+            { } final => Results.Ok(final),
+            _ => Outcome.Refusal(started.Code!),
+        };
+    }
+
+    /// <summary>
+    /// Runs a valid <paramref name="request"/>. A GitHub action answers its new run, a move or triage answers final
+    /// results. A move refuses with <c>planConflict</c> or <c>boardConflict</c> when the cards or the column changed
+    /// at the same moment.
+    /// </summary>
+    public static async Task<Outcome<BulkRunDto>> StartAsync(
+        BulkRequest request, AppDbContext db, IOwnerWriteSignal ownerWrites, BoardRanks ranks, TimeProvider clock, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
         var ids = request.IssueIds;
         var rows = await Visibility.ListedIssues(db)
             .Where(i => ids.Contains(i.Id))
@@ -88,7 +106,7 @@ public sealed class BulkEndpoints : IEndpoint
     /// Stores the run with one write per issue in request order. An issue no longer listed fails at once, and one the
     /// stored issue already shows done needs no GitHub call. The runner checks the stored issue again when it gets there.
     /// </summary>
-    private static async Task<IResult> QueueAsync(
+    private static async Task<Outcome<BulkRunDto>> QueueAsync(
         BulkRequest request, Dictionary<long, Target> targets, AppDbContext db, IOwnerWriteSignal ownerWrites, TimeProvider clock,
         CancellationToken ct)
     {
@@ -132,7 +150,7 @@ public sealed class BulkEndpoints : IEndpoint
         }
         if (writes.Any(w => w.Status == OwnerWriteStatus.Queued))
             ownerWrites.Wake();
-        return Results.Accepted($"/api/bulk-runs/{run.Id}", BulkRunEndpoints.Dto(run, writes));
+        return Outcome<BulkRunDto>.Ok(BulkRunEndpoints.Dto(run, writes));
     }
 
     /// <summary>What the stored issue already shows needs no GitHub call. GitHub matches label names ignoring case.</summary>
@@ -144,14 +162,14 @@ public sealed class BulkEndpoints : IEndpoint
     };
 
     /// <summary>The answer to an action that ends within the request, so every result is final.</summary>
-    private static IResult Final(BulkRequest request, BulkResultDto[] results) =>
-        Results.Ok(new BulkRunDto(null, request.Action, results.Length, results.Length, results));
+    private static Outcome<BulkRunDto> Final(BulkRequest request, BulkResultDto[] results) =>
+        Outcome<BulkRunDto>.Ok(new BulkRunDto(null, request.Action, results.Length, results.Length, results));
 
     /// <summary>
     /// Puts the cards at the top of the column in the order sent and clears the column a closed card left, like a
     /// move in the panel or on the board.
     /// </summary>
-    private static async Task<IResult> MoveAsync(
+    private static async Task<Outcome<BulkRunDto>> MoveAsync(
         BulkRequest request, Dictionary<long, Target> targets, AppDbContext db, BoardRanks ranks, CancellationToken ct)
     {
         var ids = request.IssueIds;
@@ -187,18 +205,18 @@ public sealed class BulkEndpoints : IEndpoint
         catch (DbUpdateException ex) when (ex is DbUpdateConcurrencyException || UniqueViolationRetry.ConstraintOf(ex) is not null)
         {
             // A card changed meanwhile, or the sync added the same plan at the same moment, so the owner moves them again.
-            return Results.Json(new { code = "planConflict" }, statusCode: StatusCodes.Status409Conflict);
+            return Outcome<BulkRunDto>.Fail(Outcome.PlanConflict);
         }
         catch (DbUpdateException ex) when (UniqueViolationRetry.IsForeignKeyViolation(ex))
         {
             // The column was deleted meanwhile, so the owner moves them again.
-            return Results.Json(new { code = "boardConflict" }, statusCode: StatusCodes.Status409Conflict);
+            return Outcome<BulkRunDto>.Fail(Outcome.BoardConflict);
         }
         return Final(request, results);
     }
 
     /// <summary>Marks every untriaged inbox entry of the issues triaged.</summary>
-    private static async Task<IResult> TriageAsync(
+    private static async Task<Outcome<BulkRunDto>> TriageAsync(
         BulkRequest request, Dictionary<long, Target> targets, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var ids = request.IssueIds;

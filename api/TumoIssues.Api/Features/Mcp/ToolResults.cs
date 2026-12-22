@@ -14,16 +14,19 @@ public static class ToolResults
 
     public const string TooLarge = "The result is too large. Ask for a smaller page or fewer comments.";
 
+    public const string GitHubUnavailable = "GitHub is not answering. Try again in a few minutes.";
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() },
     };
 
-    public static CallToolResult Ok(object value)
+    /// <summary>The value as JSON, or <paramref name="tooLarge"/> as an error when it is over <see cref="MaxBytes"/>.</summary>
+    public static CallToolResult Ok(object value, string tooLarge = TooLarge)
     {
         var json = JsonSerializer.Serialize(value, Json);
         return Encoding.UTF8.GetByteCount(json) > MaxBytes
-            ? Error(TooLarge)
+            ? Error(tooLarge)
             : new() { Content = [new TextContentBlock { Text = json }] };
     }
 
