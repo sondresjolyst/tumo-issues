@@ -204,3 +204,17 @@ export interface Bot {
     hidden: boolean;
     lastSeenAt: string;
 }
+
+/** A bulk run that still has issues to go. `finished` counts the issues that are no longer pending. */
+export interface BulkRunSummary {
+    id: number;
+    action: string;
+    label: string | null;
+    total: number;
+    finished: number;
+}
+
+export interface RunnerStatus {
+    waitingForSignIn: number;
+    activeBulkRuns: BulkRunSummary[];
+}

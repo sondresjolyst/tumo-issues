@@ -1,37 +1,23 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import { formatBulkProgress } from '@/lib/bulkProgress';
+import type { BulkRunSummary } from '@/services/types';
 
 export interface SidebarProps {
     untriagedCount: number;
     login: string;
     monitorUrl?: string;
+    waitingRuleActions?: number;
+    bulkRuns?: BulkRunSummary[];
     onSignOut: () => void;
 }
 
 const itemClass = 'flex items-center justify-between rounded-lg px-3 py-2.5 text-sm';
 const idleClass = `${itemClass} text-gray-700 hover:bg-gray-50`;
 const currentClass = `${itemClass} bg-blue-50 font-semibold text-blue-700`;
-
-function DisabledItem({ label }: { label: string }) {
-    const reasonId = useId();
-    return (
-        <div
-            role="link"
-            aria-disabled="true"
-            aria-describedby={reasonId}
-            tabIndex={0}
-            className={`group ${itemClass} cursor-not-allowed text-gray-500 focus-visible:outline-2 focus-visible:outline-blue-700`}
-        >
-            {label}
-            <span id={reasonId} className="text-xs text-gray-600 opacity-0 group-hover:opacity-100 group-focus:opacity-100">
-                Coming soon
-            </span>
-        </div>
-    );
-}
 
 /** A search over every issue, which opens the issue list for the text. */
 function IssueSearch() {
@@ -59,7 +45,7 @@ function IssueSearch() {
     );
 }
 
-export function Sidebar({ untriagedCount, login, monitorUrl, onSignOut }: SidebarProps) {
+export function Sidebar({ untriagedCount, login, monitorUrl, waitingRuleActions = 0, bulkRuns = [], onSignOut }: SidebarProps) {
     const pathname = usePathname();
     const isCurrent = (href: string) => (href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`));
     const linkProps = (href: string) => ({
@@ -85,8 +71,23 @@ export function Sidebar({ untriagedCount, login, monitorUrl, onSignOut }: Sideba
                 <Link {...linkProps('/board')}>Board</Link>
                 <Link {...linkProps('/repos')}>Repos</Link>
                 <Link {...linkProps('/labels')}>Labels</Link>
-                <DisabledItem label="Rules" />
+                <Link {...linkProps('/rules')}>
+                    Rules
+                    {waitingRuleActions > 0 && (
+                        <span
+                            aria-label={`${waitingRuleActions} rule actions waiting`}
+                            className="rounded-full bg-blue-700 px-2 py-px text-xs text-white"
+                        >
+                            {waitingRuleActions}
+                        </span>
+                    )}
+                </Link>
                 <Link {...linkProps('/settings')}>Settings</Link>
+            </div>
+            <div aria-live="polite" className="flex min-h-5 flex-col gap-1 px-3 text-xs text-gray-600">
+                {bulkRuns.map((run) => (
+                    <div key={run.id}>{formatBulkProgress(run)}</div>
+                ))}
             </div>
             {monitorUrl && (
                 <div className="flex flex-col gap-1 border-t border-gray-200 pt-4">
