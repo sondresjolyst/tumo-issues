@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.3.0...api-v0.4.0) (2026-12-22)
+
+
+### Features
+
+* add rules, the linked pull request close rule and background bulk actions ([#17](https://github.com/sondresjolyst/tumo-issues/issues/17)) ([54db404](https://github.com/sondresjolyst/tumo-issues/commit/54db404d64cb4d1db43a04b73e26cdad58c1e721))
+* **inbox:** show the owner's new issues and hide triaged items ([#24](https://github.com/sondresjolyst/tumo-issues/issues/24)) ([7aadb7b](https://github.com/sondresjolyst/tumo-issues/commit/7aadb7bd69e7832defd52aa3fd07fd50898c9b8d))
+
 ## [0.3.0](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.2.1...api-v0.3.0) (2026-12-21)
 
 
