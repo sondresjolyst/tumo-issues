@@ -8,7 +8,7 @@ using TumoIssues.Api.Models;
 
 namespace TumoIssues.Api.Features.Inbox;
 
-public sealed record InboxQuery(string? RepoIds, bool? HideBots, string? Show, int? Page);
+public sealed record InboxQuery(string? RepoIds, bool? HideBots, string? Show, int? Page, bool? IncludeTriaged);
 
 public sealed record TriageRequest(long[] Ids);
 
@@ -106,6 +106,8 @@ public sealed class InboxEndpoints : IEndpoint
             "comments" => visible.Where(x => x.Entry.Kind == InboxKind.CommentCreated),
             _ => visible,
         };
+        if (query.IncludeTriaged != true)
+            shown = shown.Where(x => x.Entry.TriagedAt == null);
         var total = await shown.CountAsync(ct);
         var repoCount = await db.Repositories.CountAsync(r => r.RemovedAt == null && !r.Archived && r.HasIssues, ct);
 

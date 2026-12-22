@@ -14,6 +14,8 @@ export interface InboxFiltersProps {
     onShow: (show: InboxShow) => void;
     hideBots: boolean;
     onHideBots: (hide: boolean) => void;
+    showTriaged: boolean;
+    onShowTriaged: (show: boolean) => void;
     /** The bulk actions at the end of the row. */
     actions: ReactNode;
 }
@@ -24,7 +26,19 @@ const SHOW_OPTIONS: { value: InboxShow; label: string }[] = [
     { value: 'comments', label: 'Comments' },
 ];
 
-export function InboxFilters({ repos, reposLoading, repoIds, onRepoIds, show, onShow, hideBots, onHideBots, actions }: InboxFiltersProps) {
+export function InboxFilters({
+    repos,
+    reposLoading,
+    repoIds,
+    onRepoIds,
+    show,
+    onShow,
+    hideBots,
+    onHideBots,
+    showTriaged,
+    onShowTriaged,
+    actions,
+}: InboxFiltersProps) {
     return (
         <div className="flex flex-wrap items-center gap-3">
             <RepoMultiSelect repos={repos} loading={reposLoading} selected={repoIds} onChange={onRepoIds} />
@@ -43,6 +57,7 @@ export function InboxFilters({ repos, reposLoading, repoIds, onRepoIds, show, on
                 </select>
             </label>
             <Toggle label="Hide bots" checked={hideBots} onChange={onHideBots} className="text-sm font-normal text-gray-700" />
+            <Toggle label="Show triaged" checked={showTriaged} onChange={onShowTriaged} className="text-sm font-normal text-gray-700" />
             <div className="ml-auto flex items-center gap-2">{actions}</div>
         </div>
     );

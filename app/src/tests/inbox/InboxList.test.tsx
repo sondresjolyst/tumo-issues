@@ -23,6 +23,7 @@ vi.mock('@/services/issues', () => ({
 }));
 
 const HIDE_BOTS_KEY = 'tumo-issues.hideBots';
+const SHOW_TRIAGED_KEY = 'tumo-issues.showTriaged';
 const refreshBadge = vi.fn();
 
 const renderInbox = () =>
@@ -86,6 +87,53 @@ describe('InboxView', () => {
         expect(getInbox).not.toHaveBeenCalledWith(expect.objectContaining({ hideBots: false }));
     });
 
+    it('shows only untriaged items until show triaged is on, and remembers it', async () => {
+        const user = userEvent.setup();
+        const first = renderInbox();
+        const toggle = await screen.findByRole('switch', { name: 'Show triaged' });
+        expect(toggle).toHaveAttribute('aria-checked', 'false');
+        await waitFor(() => expect(getInbox).toHaveBeenCalledWith(expect.objectContaining({ includeTriaged: false })));
+
+        await user.click(toggle);
+        await waitFor(() => expect(getInbox).toHaveBeenLastCalledWith(expect.objectContaining({ includeTriaged: true, page: 1 })));
+        expect(nav.query.get('triaged')).toBe('1');
+        expect(localStorage.getItem(SHOW_TRIAGED_KEY)).toBe('1');
+        first.unmount();
+
+        nav.set('');
+        vi.mocked(getInbox).mockClear();
+        renderInbox();
+        expect(await screen.findByRole('switch', { name: 'Show triaged' })).toHaveAttribute('aria-checked', 'true');
+        await waitFor(() => expect(getInbox).toHaveBeenCalled());
+        expect(getInbox).not.toHaveBeenCalledWith(expect.objectContaining({ includeTriaged: false }));
+    });
+
+    it('says there is nothing to triage when only triaged items are left', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getInbox).mockResolvedValue(page([]));
+        renderInbox();
+        expect(await screen.findByText(/Nothing to triage\./)).toBeInTheDocument();
+
+        await user.click(screen.getByRole('switch', { name: 'Show triaged' }));
+        expect(await screen.findByText('No issues or comments match.')).toBeInTheDocument();
+    });
+
+    it('marking the last item of the last page triaged moves back a page', async () => {
+        const user = userEvent.setup();
+        const last = item({ id: 51, issueId: 61, number: 300, title: 'Last one' });
+        vi.mocked(getInbox).mockImplementation(async (q) => (q.page === 1 ? page(rows, { total: 51 }) : page([last], { page: 2, total: 51 })));
+        renderInbox();
+        await user.click(await screen.findByRole('button', { name: 'Next' }));
+        await user.click(await screen.findByRole('checkbox', { name: 'Select garge-app #300' }));
+
+        vi.mocked(getInbox).mockImplementation(async (q) => (q.page === 1 ? page(rows, { total: 50 }) : page([], { page: 2, total: 50 })));
+        await user.click(screen.getByRole('button', { name: 'Mark triaged' }));
+        expect(triage).toHaveBeenCalledWith([51]);
+        await waitFor(() => expect(getInbox).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 })));
+        expect(await screen.findByText('Sensor shows offline after firmware update')).toBeInTheDocument();
+        expect(screen.queryByText(/Nothing to triage/)).toBeNull();
+    });
+
     it('still loads when storage is blocked', async () => {
         const blocked = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
             throw new DOMException('blocked', 'SecurityError');
@@ -110,7 +158,7 @@ describe('InboxView', () => {
         nav.set('repos=1,2&show=issues&issue=11');
         renderInbox();
         await waitFor(() =>
-            expect(getInbox).toHaveBeenCalledWith({ repoIds: [1, 2], hideBots: false, show: 'issues', page: 1 }),
+            expect(getInbox).toHaveBeenCalledWith({ repoIds: [1, 2], hideBots: false, show: 'issues', page: 1, includeTriaged: false }),
         );
         // The open panel survives a reload.
         expect(await screen.findByRole('region', { name: 'Issue garge-app #212' })).toBeInTheDocument();
