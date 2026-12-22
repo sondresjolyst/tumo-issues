@@ -58,11 +58,15 @@ const dragToNext = async (canceled = false) => {
         collisionObserver: { disable: () => {}, enable: () => {}, forceUpdate: () => {} },
         actions: { setDropTarget: resolved },
         renderer: { rendering: resolved() },
-        registry: { droppables: [] },
+        // The pointer is inside Next, so the card may join it.
+        registry: { droppables: { get: () => ({ shape: { containsPoint: () => true } }), [Symbol.iterator]: function* () {} } },
     };
     await act(async () => {
         dnd.props!.onDragStart?.({ operation: { source, activatorEvent: null } } as never, manager as never);
-        dnd.props!.onDragOver?.({ operation: { source, target }, preventDefault: () => {} } as never, manager as never);
+        dnd.props!.onDragOver?.(
+            { operation: { source, target, position: source.manager.dragOperation.position }, preventDefault: () => {} } as never,
+            manager as never,
+        );
     });
     expect(laneIds('Next')).toEqual(['11', '21']);
     await act(async () => {
@@ -151,6 +155,26 @@ describe('BoardView', () => {
         expect(await screen.findByText('1 of 3 PRs merged')).toBeInTheDocument();
         expect(screen.getByText('1 of 1 PR merged')).toBeInTheDocument();
         expect(screen.getAllByText(/PRs? merged/)).toHaveLength(2);
+    });
+
+    it('a card that closes loses its drag attributes', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            vi.mocked(getBoard)
+                .mockResolvedValueOnce(board([[], [], [], [card(41)]]))
+                .mockResolvedValue(board([[], [], [], [card(41, { state: 'Closed' })]]));
+            render(<BoardView />);
+            const open = await screen.findByRole('button', { name: /Issue 41/ });
+            await waitFor(() => expect(open).toHaveAttribute('aria-roledescription'));
+
+            await act(() => vi.advanceTimersByTimeAsync(30_000));
+            await screen.findByText('Closed');
+            const closed = screen.getByRole('button', { name: /Issue 41/ });
+            expect(closed).not.toHaveAttribute('aria-roledescription');
+            expect(closed).not.toHaveAttribute('aria-pressed');
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     describe('while the server is out of reach', () => {

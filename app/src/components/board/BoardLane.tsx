@@ -31,7 +31,8 @@ export function BoardLane({ lane, openIssueId, onOpen, cardRef }: BoardLaneProps
             <div ref={ref} className="-m-1 flex min-h-16 flex-col gap-2.5 overflow-y-auto p-1">
                 {lane.cards.map((card, index) => (
                     <BoardCard
-                        key={card.issueId}
+                        // A card that closes or reopens mounts anew, so the drag attributes of the old state never stay behind.
+                        key={`${card.issueId}-${card.state}`}
                         card={card}
                         index={index}
                         group={group}

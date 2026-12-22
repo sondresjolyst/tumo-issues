@@ -182,6 +182,17 @@ export function BoardView() {
         if (next === items) return;
         const lane = current.columns.find((l) => next[laneDropId(l.id)]?.includes(issueId));
         if (!lane) return;
+        // A pointer between two lanes overlaps cards in both, and the card would swap lanes back and forth.
+        // So a pointer drag joins another lane only once the pointer is inside it. Keyboard moves go by the arrow keys.
+        // Until then the dragged card is the target, so the same card is a new target again once the pointer gets there.
+        const keyboard = event.operation.activatorEvent instanceof KeyboardEvent;
+        if (!keyboard && lane.id !== placeOf(current, issueId)?.columnId) {
+            const laneShape = manager.registry.droppables.get(laneDropId(lane.id))?.shape;
+            if (!laneShape?.containsPoint(event.operation.position.current)) {
+                queueMicrotask(() => void manager.actions.setDropTarget(source.id));
+                return;
+            }
+        }
         show({ ...current, columns: moveCard(current.columns, issueId, lane.id, next[laneDropId(lane.id)].indexOf(issueId)).lanes });
 
         // Once the cards have moved, the dragged card is the target again, so moving on over the same card moves it once more.
