@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Alert } from '@sjolystinnovation/app-kit/ui';
 import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
+import { storeShowTriaged, useStoredShowTriaged } from '@/lib/showTriagedStore';
 import { toggleIds } from '@/lib/selection';
 import { useEscapeClose } from '@/lib/useEscapeClose';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
@@ -36,12 +37,15 @@ export function InboxView() {
     const pathname = usePathname();
     const refreshUntriaged = useRefreshUntriaged();
     const storedHideBots = useStoredHideBots();
+    const storedShowTriaged = useStoredShowTriaged();
 
     const reposParam = params.get('repos');
     const repoIds = useMemo(() => parseIds(reposParam), [reposParam]);
     const show = parseShow(params.get('show'));
     const hideBotsParam = params.get('hideBots');
     const hideBots = hideBotsParam === null ? storedHideBots : hideBotsParam === '1';
+    const triagedParam = params.get('triaged');
+    const showTriaged = triagedParam === null ? storedShowTriaged : triagedParam === '1';
     const issueParam = parseIds(params.get('issue'))[0] ?? null;
 
     const [pageNo, setPageNo] = useState(1);
@@ -60,7 +64,10 @@ export function InboxView() {
     const panelRef = useRef<HTMLElement>(null);
     const headingRef = useRef<HTMLHeadingElement>(null);
 
-    const query = useMemo<InboxQuery>(() => ({ repoIds, hideBots, show, page: pageNo }), [repoIds, hideBots, show, pageNo]);
+    const query = useMemo<InboxQuery>(
+        () => ({ repoIds, hideBots, show, page: pageNo, includeTriaged: showTriaged }),
+        [repoIds, hideBots, show, pageNo, showTriaged],
+    );
 
     // Only the newest request may show its answer, so a slow one never overwrites a later filter.
     const sequence = useRef(0);
@@ -122,6 +129,11 @@ export function InboxView() {
         setFilter({ hideBots: hide ? '1' : null });
     };
 
+    const onShowTriaged = (on: boolean) => {
+        storeShowTriaged(on);
+        setFilter({ triaged: on ? '1' : null });
+    };
+
     const onSelect = (ids: number[], checked: boolean) => setSelected((current) => toggleIds(current, ids, checked));
 
     const markTriaged = async () => {
@@ -135,8 +147,9 @@ export function InboxView() {
             // A batch may have gone through before the failure, so the list reloads either way.
             failure = err instanceof Error ? err.message : 'Could not mark them triaged.';
         }
-        // Triaged items move down the list, so the pages shift and the list starts over.
-        if (pageNo === 1) await load({ ...query, page: 1 });
+        // With triaged items shown they move down the list, so the pages shift and the list starts over. Without
+        // them the page reloads, and moves back when it is past the last page.
+        if (pageNo === 1 || !showTriaged) await load(query);
         else setPageNo(1);
         refreshUntriaged();
         setTriageError(failure);
@@ -172,6 +185,8 @@ export function InboxView() {
     }, []);
 
     const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
+    const pastLastPage = data !== null && data.page === pageNo && pageNo > pages;
+    if (pastLastPage) setPageNo(pages);
     const repoTotal = repoIds.length > 0 ? repoIds.length : (data?.repoCount ?? 0);
 
     const actions = (
@@ -214,15 +229,18 @@ export function InboxView() {
                     onShow={(value) => setFilter({ show: value === 'all' ? null : value })}
                     hideBots={hideBots}
                     onHideBots={onHideBots}
+                    showTriaged={showTriaged}
+                    onShowTriaged={onShowTriaged}
                     actions={actions}
                 />
 
                 {triageError && <Alert variant="error">{triageError}</Alert>}
                 {loadError && <Alert variant="error">{loadError}</Alert>}
                 {!data && !loadError && <p className="text-sm text-gray-600">Loading...</p>}
-                {data && data.items.length === 0 && (
+                {/* While another page loads the old answer is not shown as empty. */}
+                {data && data.page === pageNo && !pastLastPage && data.items.length === 0 && (
                     <p className="rounded-xl border border-gray-200 bg-white px-4 py-6 text-sm text-gray-600">
-                        No issues or comments match.
+                        {showTriaged ? 'No issues or comments match.' : 'Nothing to triage.'}
                     </p>
                 )}
                 {data && data.items.length > 0 && (

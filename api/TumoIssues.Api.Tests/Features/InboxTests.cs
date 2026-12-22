@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using TumoIssues.Api.Features.Inbox;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Tests.Fakes;
 using TumoIssues.Api.Tests.Infrastructure;
 using Xunit;
 
@@ -31,7 +32,7 @@ public sealed class InboxTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
     }
 
     [Fact]
-    public async Task Inbox_puts_untriaged_first_then_newest()
+    public async Task Inbox_with_triaged_puts_untriaged_first_then_newest()
     {
         var issues = Enumerable.Range(1, 3).Select(n => ReadSeed.Issue(RepoA, n)).ToArray();
         await _seed.SaveAsync(db =>
@@ -44,7 +45,7 @@ public sealed class InboxTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
                 ReadSeed.Entry(issues[2], T0.AddHours(-3), edit: e => e.ActorLogin = "newer-untriaged"));
         });
 
-        var page = await GetAsync();
+        var page = await GetAsync("?includeTriaged=true");
 
         Assert.Equal(["newer-untriaged", "oldest-untriaged", "newest-triaged"], page.Items.Select(i => i.ActorLogin));
         Assert.Equal([false, false, true], page.Items.Select(i => i.Triaged));
@@ -52,6 +53,26 @@ public sealed class InboxTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         Assert.Equal(3, page.Total);
         Assert.Equal(1, page.Page);
         Assert.Equal(50, page.PageSize);
+    }
+
+    [Fact]
+    public async Task Inbox_leaves_out_triaged_entries_by_default_and_pages_what_is_left()
+    {
+        var issues = Enumerable.Range(1, 60).Select(n => ReadSeed.Issue(RepoA, n)).ToArray();
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.Add(RepoA);
+            db.Issues.AddRange(issues);
+            db.InboxEntries.AddRange(issues.Select((i, n) => ReadSeed.Entry(i, T0.AddMinutes(-n), edit: e => e.TriagedAt = n < 20 ? T0 : null)));
+        });
+
+        var page = await GetAsync();
+        var second = await GetAsync("?page=2");
+
+        Assert.Equal((40, 40), (page.Total, page.UntriagedCount));
+        Assert.Equal(40, page.Items.Length);
+        Assert.All(page.Items, i => Assert.False(i.Triaged));
+        Assert.Empty(second.Items);
     }
 
     [Fact]
@@ -114,6 +135,22 @@ public sealed class InboxTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         Assert.Equal(["repo-a", "repo-c"], page.Items.Select(i => i.RepoName).Order());
         Assert.Equal(2, page.UntriagedCount);
         Assert.Equal(3, page.RepoCount);
+    }
+
+    [Fact]
+    public async Task Owner_is_never_a_first_time_actor()
+    {
+        var issue = ReadSeed.Issue(RepoA, 1, FakeGitHub.Owner.Id);
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.Add(RepoA);
+            db.Issues.Add(issue);
+            db.InboxEntries.Add(ReadSeed.Entry(issue, issue.CreatedAt, FakeGitHub.Owner.Id));
+        });
+
+        var page = await GetAsync();
+
+        Assert.False(Assert.Single(page.Items).ActorIsFirstTime);
     }
 
     [Fact]
@@ -255,7 +292,9 @@ public sealed class InboxTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
         var after = await GetAsync();
         Assert.Equal(1, after.UntriagedCount);
-        Assert.True(after.Items.Single(i => i.Id == target.Id).Triaged);
+        Assert.DoesNotContain(after.Items, i => i.Id == target.Id);
+        var withTriaged = await GetAsync("?includeTriaged=true");
+        Assert.True(withTriaged.Items.Single(i => i.Id == target.Id).Triaged);
     }
 
     [Fact]

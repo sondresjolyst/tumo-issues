@@ -92,7 +92,7 @@ test('hiding a bot takes its entries out of the inbox and the badge', async ({ p
     await expect(hide).toBeChecked();
     await expect(hide).toBeEnabled();
 
-    await page.goto('/');
+    await page.goto('/?triaged=1');
     // A triaged entry from a person stays, so the list has loaded when the bot entry is gone.
     await expect(page.getByRole('list', { name: 'Inbox items' }).getByRole('listitem').filter({ hasText: 'Is this still planned' })).toBeVisible();
     await expect(inboxLink).toHaveText('Inbox');

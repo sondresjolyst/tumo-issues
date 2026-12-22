@@ -2,13 +2,14 @@ using System.Globalization;
 using FluentValidation;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using TumoIssues.Api.Features.Issues;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
 
 namespace TumoIssues.Api.Features.Inbox;
 
-public sealed record InboxQuery(string? RepoIds, bool? HideBots, string? Show, int? Page);
+public sealed record InboxQuery(string? RepoIds, bool? HideBots, string? Show, int? Page, bool? IncludeTriaged);
 
 public sealed record TriageRequest(long[] Ids);
 
@@ -80,8 +81,10 @@ public sealed class InboxEndpoints : IEndpoint
         return true;
     }
 
-    private static async Task<IResult> GetAsync([AsParameters] InboxQuery query, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetAsync(
+        [AsParameters] InboxQuery query, AppDbContext db, IOptionsMonitor<OwnerOptions> owner, CancellationToken ct)
     {
+        var ownerIds = owner.CurrentValue.AllowedUserIds;
         _ = TryParseIds(query.RepoIds, out var repoIds);
         var page = query.Page ?? 1;
         var hideBots = query.HideBots ?? false;
@@ -106,6 +109,8 @@ public sealed class InboxEndpoints : IEndpoint
             "comments" => visible.Where(x => x.Entry.Kind == InboxKind.CommentCreated),
             _ => visible,
         };
+        if (query.IncludeTriaged != true)
+            shown = shown.Where(x => x.Entry.TriagedAt == null);
         var total = await shown.CountAsync(ct);
         var repoCount = await db.Repositories.CountAsync(r => r.RemovedAt == null && !r.Archived && r.HasIssues, ct);
 
@@ -122,8 +127,8 @@ public sealed class InboxEndpoints : IEndpoint
                 x.Entry.Kind,
                 x.Entry.ActorLogin,
                 x.Entry.ActorIsBot,
-                ActorIsFirstTime =
-                    !db.Issues.Any(o => o.RepositoryId == x.Repo.Id && o.AuthorId == x.Entry.ActorId && o.CreatedAt < x.Entry.OccurredAt)
+                ActorIsFirstTime = !ownerIds.Contains(x.Entry.ActorId)
+                    && !db.Issues.Any(o => o.RepositoryId == x.Repo.Id && o.AuthorId == x.Entry.ActorId && o.CreatedAt < x.Entry.OccurredAt)
                     && !(from c in db.Comments
                          join ci in db.Issues on c.IssueId equals ci.Id
                          where ci.RepositoryId == x.Repo.Id && c.AuthorId == x.Entry.ActorId && c.CreatedAt < x.Entry.OccurredAt

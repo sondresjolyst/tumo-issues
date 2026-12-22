@@ -174,4 +174,12 @@ test('a long lane scrolls inside the window, and the lane row scrolls sideways o
     expect(phoneList.scrollHeight).toBeGreaterThan(phoneList.clientHeight);
     const dir = process.env.E2E_SCREENSHOT_DIR;
     if (dir) await page.screenshot({ path: join(dir, 'board-phone-390.png') });
+
+    // The owner's new issues are in the inbox too. Triaging them leaves the later suites an empty inbox.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/');
+    await expect(page.getByRole('list', { name: 'Inbox items' }).getByRole('listitem')).toHaveCount(45);
+    await page.getByRole('checkbox', { name: 'Select all on this page' }).check();
+    await page.getByRole('button', { name: 'Mark triaged' }).click();
+    await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /^Inbox/ })).toHaveText('Inbox');
 });

@@ -7,6 +7,7 @@ export interface InboxQuery {
     hideBots: boolean;
     show: InboxShow;
     page: number;
+    includeTriaged: boolean;
 }
 
 /** The most IDs the API takes in one triage call. */
@@ -21,6 +22,7 @@ export const getInbox = (query: InboxQuery): Promise<InboxPage> =>
                     hideBots: query.hideBots || undefined,
                     show: query.show,
                     page: query.page,
+                    includeTriaged: query.includeTriaged || undefined,
                 },
             }),
         'Could not load the inbox.',

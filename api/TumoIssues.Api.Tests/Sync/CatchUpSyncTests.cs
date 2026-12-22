@@ -3,7 +3,9 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using TumoIssues.Api.GitHub;
+using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
 using TumoIssues.Api.Sync;
 using TumoIssues.Api.Tests.Fakes;
@@ -86,13 +88,14 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
                 Issue(RepoA, 1, Customer, T0.AddDays(-3)),
                 Issue(RepoA, 2, Customer, T0.AddDays(-2), T0.AddDays(-1), closed: true),
                 Issue(RepoA, 3, OwnerUser, T0.AddDays(-1), pullRequest: true),
+                Issue(RepoA, 4, OwnerUser, T0.AddMinutes(-1), closed: true),
             ],
             [Comment(RepoA, 501, 1, Customer, T0.AddDays(-2))]);
 
         await RunAtAsync(T0);
 
         var issues = await QueryAsync(db => db.Issues.OrderBy(i => i.Number).ToListAsync(Ct));
-        Assert.Equal([1, 2, 3], issues.Select(i => i.Number));
+        Assert.Equal([1, 2, 3, 4], issues.Select(i => i.Number));
         Assert.True(issues[2].IsPullRequest);
         Assert.Equal(IssueState.Closed, issues[1].State);
         var plan = Assert.Single(await QueryAsync(db => db.PlanItems.ToListAsync(Ct)));
@@ -101,8 +104,90 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
         Assert.Equal(issues[0].Id, (await QueryAsync(db => db.Comments.SingleAsync(Ct))).IssueId);
         Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
         Assert.Equal(T0, await LastSyncedAtAsync(RepoA));
+        Assert.Equal(T0, await FirstSyncedAtAsync(RepoA));
         var listing = factory.GitHub.Requests.First(r => r.Path == $"/repos/{RepoA.FullName}/issues");
         Assert.DoesNotContain("since=", listing.Query, StringComparison.Ordinal);
+    }
+
+    private Task<DateTimeOffset?> FirstSyncedAtAsync(GhRepository repo) =>
+        QueryAsync(db => db.SyncStates.Where(s => s.RepositoryId == repo.Id).Select(s => s.FirstSyncedAt).SingleOrDefaultAsync(Ct));
+
+    private async Task BackfillAsync()
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await OwnerIssueBackfill.RunAsync(db, factory.Services.GetRequiredService<IOptionsMonitor<OwnerOptions>>().CurrentValue, Ct);
+    }
+
+    [Fact]
+    public async Task Backfill_gives_owner_issues_opened_after_the_first_sync_an_untriaged_entry_once()
+    {
+        Serve(RepoA,
+            [
+                Issue(RepoA, 1, OwnerUser, T0.AddDays(-1)),
+                Issue(RepoA, 2, Customer, T0.AddDays(-1)),
+            ]);
+        await RunAtAsync(T0);
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            // Owner issues stored after the first sync by the code before the owner's issues counted, so without entries.
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            foreach (var (number, closed, pull) in new[] { (3, false, false), (4, true, false), (5, false, true), (6, false, false) })
+            {
+                var issue = Issue(RepoA, number, OwnerUser, T0.AddHours(number), closed: closed, pullRequest: pull);
+                db.Issues.Add(new Issue
+                {
+                    Id = issue.Id, RepositoryId = RepoA.Id, Number = number, Title = issue.Title, State = closed ? IssueState.Closed : IssueState.Open,
+                    AuthorId = OwnerUser.Id, AuthorLogin = OwnerUser.Login, IsPullRequest = pull, CreatedAt = issue.CreatedAt,
+                    UpdatedAt = issue.CreatedAt, LastOtherActivityAt = IssueWriter.NoOtherActivity, HtmlUrl = issue.HtmlUrl,
+                });
+            }
+            // Issue 6 already has its entry, triaged.
+            db.InboxEntries.Add(new InboxEntry
+            {
+                IssueId = (RepoA.Id * 1000) + 6, Kind = InboxKind.IssueOpened, ActorId = OwnerUser.Id, ActorLogin = OwnerUser.Login,
+                OccurredAt = T0.AddHours(6), TriagedAt = T0.AddHours(7),
+            });
+            await db.SaveChangesAsync(Ct);
+        }
+
+        await BackfillAsync();
+        await BackfillAsync();
+
+        var entries = await QueryAsync(db => db.InboxEntries.OrderBy(e => e.IssueId).ToListAsync(Ct));
+        Assert.Collection(entries,
+            e => Assert.Equal(((RepoA.Id * 1000) + 3, InboxKind.IssueOpened, OwnerUser.Id, "owner", T0.AddHours(3), (DateTimeOffset?)null, (long?)null),
+                (e.IssueId, e.Kind, e.ActorId, e.ActorLogin, e.OccurredAt, e.TriagedAt, e.CommentId)),
+            e => Assert.Equal(((RepoA.Id * 1000) + 6, T0.AddHours(7)), (e.IssueId, e.TriagedAt!.Value)));
+    }
+
+    [Fact]
+    public async Task Backfill_skips_removed_and_archived_repos()
+    {
+        Serve(RepoA, []);
+        Serve(RepoB, []);
+        await RunAtAsync(T0);
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            foreach (var repo in new[] { RepoA, RepoB })
+            {
+                var issue = Issue(repo, 1, OwnerUser, T0.AddHours(1));
+                db.Issues.Add(new Issue
+                {
+                    Id = issue.Id, RepositoryId = repo.Id, Number = 1, Title = issue.Title, State = IssueState.Open,
+                    AuthorId = OwnerUser.Id, AuthorLogin = OwnerUser.Login, CreatedAt = issue.CreatedAt,
+                    UpdatedAt = issue.CreatedAt, LastOtherActivityAt = IssueWriter.NoOtherActivity, HtmlUrl = issue.HtmlUrl,
+                });
+            }
+            await db.SaveChangesAsync(Ct);
+            await db.Repositories.Where(r => r.Id == RepoA.Id).ExecuteUpdateAsync(s => s.SetProperty(r => r.RemovedAt, T0.AddHours(2)), Ct);
+            await db.Repositories.Where(r => r.Id == RepoB.Id).ExecuteUpdateAsync(s => s.SetProperty(r => r.Archived, true), Ct);
+        }
+
+        await BackfillAsync();
+
+        Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
     }
 
     [Fact]
@@ -156,7 +241,7 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
     }
 
     [Fact]
-    public async Task Later_sync_creates_inbox_entries_for_missed_customer_comments()
+    public async Task Later_sync_creates_inbox_entries_for_missed_issues_and_customer_comments()
     {
         Serve(RepoA, [Issue(RepoA, 1, Customer, T0.AddDays(-2), T0.AddDays(-1))]);
         await RunAtAsync(T0);
@@ -166,6 +251,7 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
             [
                 Issue(RepoA, 1, Customer, T0.AddDays(-2), T0.AddMinutes(35)),
                 Issue(RepoA, 2, Customer, T0.AddMinutes(40)),
+                Issue(RepoA, 3, OwnerUser, T0.AddMinutes(45)),
             ],
             [
                 Comment(RepoA, 601, 1, Customer, T0.AddMinutes(30)),
@@ -176,9 +262,11 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
         var entries = await QueryAsync(db => db.InboxEntries.OrderBy(e => e.OccurredAt).ToListAsync(Ct));
         Assert.Collection(entries,
             e => Assert.Equal((InboxKind.CommentCreated, 601L, Customer.Id), (e.Kind, e.CommentId!.Value, e.ActorId)),
-            e => Assert.Equal((InboxKind.IssueOpened, (long?)null, (RepoA.Id * 1000) + 2), (e.Kind, e.CommentId, e.IssueId)));
+            e => Assert.Equal((InboxKind.IssueOpened, (long?)null, (RepoA.Id * 1000) + 2), (e.Kind, e.CommentId, e.IssueId)),
+            e => Assert.Equal((InboxKind.IssueOpened, (long?)null, (RepoA.Id * 1000) + 3), (e.Kind, e.CommentId, e.IssueId)));
         Assert.Equal(2, await QueryAsync(db => db.Comments.CountAsync(Ct)));
         Assert.Equal(T0.AddHours(1), await LastSyncedAtAsync(RepoA));
+        Assert.Equal(T0, await FirstSyncedAtAsync(RepoA));
         var listing = factory.GitHub.Requests.First(r => r.Path == $"/repos/{RepoA.FullName}/issues");
         Assert.Contains("since=2026-12-20T11:55:00Z", Uri.UnescapeDataString(listing.Query), StringComparison.Ordinal);
     }

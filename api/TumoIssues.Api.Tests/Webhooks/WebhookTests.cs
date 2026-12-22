@@ -173,13 +173,14 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task Issue_opened_by_the_owner_creates_no_inbox_entry()
+    public async Task Issue_opened_by_the_owner_creates_an_untriaged_inbox_entry()
     {
         var response = await PostAsync("issues-opened.json", p => SetUser(p["issue"]!["user"]!, FakeGitHub.Owner.Id, "owner"));
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(1, await QueryAsync(db => db.Issues.CountAsync(Ct)));
-        Assert.Equal(0, await QueryAsync(db => db.InboxEntries.CountAsync(Ct)));
+        var entry = await QueryAsync(db => db.InboxEntries.SingleAsync(Ct));
+        Assert.Equal((InboxKind.IssueOpened, FakeGitHub.Owner.Id, null), (entry.Kind, entry.ActorId, entry.TriagedAt));
         Assert.Equal(InboxColumnId, (await QueryAsync(db => db.PlanItems.SingleAsync(Ct))).ColumnId);
     }
 

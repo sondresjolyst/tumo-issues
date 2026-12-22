@@ -223,6 +223,8 @@ public sealed partial class CatchUpSync(
                 db.SyncStates.Add(state);
             }
             state.LastSyncedAt = start;
+            if (lastSyncedAt is null)
+                state.FirstSyncedAt = start;
             await db.SaveChangesAsync(ct);
         });
     }
