@@ -13,6 +13,7 @@ import { forgetOtherFolds, readFolded, storeFolded } from '@/lib/foldedColumns';
 import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { useEscapeClose } from '@/lib/useEscapeClose';
 import { useOutsideClose } from '@/lib/useOutsideClose';
+import { usePanelLeave } from '@/lib/panelLeave';
 import { useStaleOnError } from '@/lib/useStaleOnError';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { issueFiltersToParams, parseIssueFilters, type IssueFilters } from '@/lib/issueFilters';
@@ -90,6 +91,7 @@ export function BoardView() {
     const cards = useRef(new Map<number, HTMLButtonElement>());
     const headingRef = useRef<HTMLHeadingElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
+    const { leaveRef, afterLeave } = usePanelLeave();
 
     // The folded columns, read from storage once per column when a load first shows it.
     const [folds, setFolds] = useState<Record<number, boolean>>({});
@@ -168,20 +170,25 @@ export function BoardView() {
         replaceUrl(issueFiltersToParams(next, params));
     };
 
-    const open = (card: Card) => {
-        const next = new URLSearchParams(params.toString());
-        next.set('issue', String(card.issueId));
-        replaceUrl(next);
-    };
+    const open = (card: Card) =>
+        afterLeave(() => {
+            const next = new URLSearchParams(params.toString());
+            next.set('issue', String(card.issueId));
+            replaceUrl(next);
+        });
 
-    const close = useCallback(() => {
-        const closed = issueParam;
-        const next = new URLSearchParams(params.toString());
-        next.delete('issue');
-        replaceUrl(next);
-        // Focus goes back to the card, or to the heading when the card is gone.
-        ((closed !== null ? cards.current.get(closed) : undefined) ?? headingRef.current)?.focus();
-    }, [issueParam, params, replaceUrl]);
+    const close = useCallback(
+        () =>
+            afterLeave(() => {
+                const closed = issueParam;
+                const next = new URLSearchParams(params.toString());
+                next.delete('issue');
+                replaceUrl(next);
+                // Focus goes back to the card, or to the heading when the card is gone.
+                ((closed !== null ? cards.current.get(closed) : undefined) ?? headingRef.current)?.focus();
+            }),
+        [issueParam, params, replaceUrl, afterLeave],
+    );
 
     useEscapeClose(issueParam !== null, close);
     useOutsideClose(issueParam !== null, panelRef, close);
@@ -371,6 +378,7 @@ export function BoardView() {
                     >
                         <IssuePanel
                             key={issueParam}
+                            leaveRef={leaveRef}
                             issueId={issueParam}
                             signInHref={signInHref(returnTo)}
                             githubSignInNeeded={githubSignInNeeded}

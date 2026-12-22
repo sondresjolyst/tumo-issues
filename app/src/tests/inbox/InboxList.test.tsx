@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { InboxView } from '@/components/inbox/InboxView';
 import { UntriagedProvider } from '@/services/untriaged';
 import { getInbox, triage } from '@/services/inbox';
-import { getIssue, postComment } from '@/services/issues';
+import { getIssue, postComment, savePlan } from '@/services/issues';
 import { getRepos } from '@/services/repos';
 import { getColumns } from '@/services/board';
 import { nav } from './navigation';
@@ -45,6 +45,7 @@ describe('InboxView', () => {
         vi.mocked(getRepos).mockReset().mockResolvedValue(repos);
         vi.mocked(getIssue).mockReset().mockResolvedValue(issue());
         vi.mocked(getColumns).mockReset().mockResolvedValue(columns);
+        vi.mocked(savePlan).mockReset();
         refreshBadge.mockReset();
         nav.replace.mockClear();
         nav.set('');
@@ -198,9 +199,11 @@ describe('InboxView', () => {
         await user.keyboard('{Escape}');
         expect(screen.getByRole('region', { name: 'Issue garge-app #212' })).toBeInTheDocument();
 
+        // A typed note saves first, then the panel closes.
+        vi.mocked(savePlan).mockResolvedValue({ columnId: 1, previousColumnId: null, priority: 'Normal', note: 'Note', rank: 'a' });
         await user.type(screen.getByRole('textbox', { name: 'Private note' }), 'Note');
         await user.keyboard('{Escape}');
-        expect(screen.queryByRole('region', { name: /Issue/ })).toBeNull();
+        await waitFor(() => expect(screen.queryByRole('region', { name: /Issue/ })).toBeNull());
     });
 
     it('a click on the list area outside the panel closes it and focus returns to the row', async () => {
@@ -223,6 +226,66 @@ describe('InboxView', () => {
         await user.click(screen.getByRole('heading', { name: 'Inbox' }));
         expect(nav.query.get('issue')).toBeNull();
         expect(row).toHaveFocus();
+    });
+
+    describe('a note that fails to save keeps the panel open with its text', () => {
+        const typeNote = async (user: ReturnType<typeof userEvent.setup>) => {
+            vi.mocked(savePlan).mockRejectedValue(new Error('The server did not answer.'));
+            nav.set('issue=11');
+            render(
+                <main>
+                    <UntriagedProvider refresh={refreshBadge}>
+                        <InboxView />
+                    </UntriagedProvider>
+                </main>,
+            );
+            const note = await screen.findByRole('textbox', { name: 'Private note' });
+            await waitFor(() => expect(note).toBeEnabled());
+            await user.type(note, 'Check the MQTT reconnect');
+            return note;
+        };
+        const stillOpen = async (note: HTMLElement) => {
+            expect(await screen.findByText('The server did not answer.')).toBeInTheDocument();
+            expect(nav.query.get('issue')).toBe('11');
+            expect(screen.getByRole('region', { name: 'Issue garge-app #212' })).toBeInTheDocument();
+            expect(note).toHaveValue('Check the MQTT reconnect');
+        };
+
+        it('on a click outside', async () => {
+            const user = userEvent.setup();
+            const note = await typeNote(user);
+            await user.click(screen.getByRole('heading', { name: 'Inbox' }));
+            await stillOpen(note);
+        });
+
+        it('on Escape', async () => {
+            const user = userEvent.setup();
+            const note = await typeNote(user);
+            await user.keyboard('{Escape}');
+            await stillOpen(note);
+        });
+
+        it('on the close button', async () => {
+            const user = userEvent.setup();
+            const note = await typeNote(user);
+            await user.click(screen.getByRole('button', { name: 'Close panel' }));
+            await stillOpen(note);
+        });
+
+        it('on a click on another row', async () => {
+            const user = userEvent.setup();
+            const note = await typeNote(user);
+            await user.click(screen.getByRole('button', { name: /Battery level jumps/ }));
+            await stillOpen(note);
+        });
+
+        it('and closes once the save works', async () => {
+            const user = userEvent.setup();
+            await typeNote(user);
+            vi.mocked(savePlan).mockResolvedValue({ columnId: 1, previousColumnId: null, priority: 'Normal', note: 'Check the MQTT reconnect', rank: 'a' });
+            await user.click(screen.getByRole('button', { name: 'Close panel' }));
+            await waitFor(() => expect(nav.query.get('issue')).toBeNull());
+        });
     });
 
     it('escape moves focus to the heading when the issue has no row on this page', async () => {

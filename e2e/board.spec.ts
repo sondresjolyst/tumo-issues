@@ -168,6 +168,9 @@ test('a click on empty board space closes the panel, a click on a card switches 
     await page.goto('/board?issue=9102');
     await expect(second.getByRole('heading', { name: 'Plan the next release' })).toBeVisible();
     if (shots) await page.screenshot({ path: join(shots, 'outside-click-board-open-390.png') });
+    await page.mouse.click(20, 420);
+    await expect(second).toBeVisible();
+    await expect(page).toHaveURL(/[?&]issue=9102/);
     await page.setViewportSize({ width: 1280, height: 900 });
 });
 

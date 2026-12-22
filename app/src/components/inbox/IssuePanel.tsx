@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type Ref } from 'react';
+import { useEffect, useId, useRef, useState, type Ref, type RefObject } from 'react';
 import Link from 'next/link';
 import { Markdown } from '@sjolystinnovation/app-kit/markdown';
 import { Alert, TextArea } from '@sjolystinnovation/app-kit/ui';
 import { actionErrorText, errorCode, GITHUB_SIGN_IN_NEEDED, PLAN_CONFLICT } from '@/lib/actionErrors';
-import { readDraft, writeDraft } from '@/lib/drafts';
+import { readDraft, readNoteDraft, writeDraft, writeNoteDraft } from '@/lib/drafts';
+import type { PanelLeave } from '@/lib/panelLeave';
 import { ageAgo } from '@/lib/time';
 import { getColumns } from '@/services/board';
 import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
@@ -25,6 +26,8 @@ export interface IssuePanelProps {
     /** Called after a saved plan, state or label change, so a page showing the issue can reload. */
     onChanged?: () => void;
     ref?: Ref<HTMLElement>;
+    /** Gets the panel's save for typed text, which runs before the page closes the panel or switches issue. */
+    leaveRef?: RefObject<PanelLeave | null>;
 }
 
 const DEFAULT_PRIORITY: Priority = 'Normal';
@@ -47,7 +50,7 @@ const badgeClass = 'rounded-full bg-gray-100 px-2 text-xs text-gray-700';
 type Pending = 'comment' | 'state' | null;
 
 /** The issue beside the inbox, where the owner plans it and acts on it on GitHub. */
-export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSignInNeeded, onClose, onChanged, ref }: IssuePanelProps) {
+export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSignInNeeded, onClose, onChanged, ref, leaveRef }: IssuePanelProps) {
     const [detail, setDetail] = useState<IssueDetail | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [columns, setColumns] = useState<BoardColumn[] | null>(null);
@@ -64,6 +67,24 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     const noteHelpId = useId();
     const signInId = useId();
     const replyRef = useRef<HTMLDivElement>(null);
+    const noteBoxRef = useRef<HTMLDivElement>(null);
+    // The note and reply as typed and the note as saved, for the handlers that run outside a render.
+    const noteText = useRef('');
+    const savedNoteText = useRef('');
+    const replyText = useRef(reply);
+    const pendingSaves = useRef(0);
+
+    /** Shows the typed note and keeps it in storage until it is saved. */
+    const showNote = (text: string) => {
+        noteText.current = text;
+        setNote(text);
+        writeNoteDraft(issueId, text === savedNoteText.current ? null : text);
+    };
+    const markSaved = (text: string) => {
+        savedNoteText.current = text;
+        setSavedNote(text);
+        if (noteText.current === text) writeNoteDraft(issueId, null);
+    };
     const columnsErrorId = useId();
 
     // The plan as the owner last set it here, and as the server last confirmed it.
@@ -96,8 +117,14 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                 confirmedPlan.current = planOf(loaded.plan);
                 setColumn(loaded.plan?.columnId ?? null);
                 setPriority(loaded.plan?.priority ?? DEFAULT_PRIORITY);
-                setNote(loaded.plan?.note ?? '');
-                setSavedNote(loaded.plan?.note ?? '');
+                // A note typed before a reload or a closed panel comes back until it is saved.
+                const server = loaded.plan?.note ?? '';
+                const typed = readNoteDraft(issueId) ?? server;
+                savedNoteText.current = server;
+                noteText.current = typed;
+                setSavedNote(server);
+                setNote(typed);
+                if (typed === server) writeNoteDraft(issueId, null);
             },
             (err: unknown) => active && setLoadError(actionErrorText(err, 'Could not load the issue.')),
         );
@@ -120,7 +147,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     const applyPlan = (saved: Plan) => {
         setDetail((d) => (d ? { ...d, plan: saved } : d));
         showPlan(planOf(saved));
-        setSavedNote(saved.note ?? '');
+        markSaved(saved.note ?? '');
     };
 
     /**
@@ -134,7 +161,8 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         setPriority(localPlan.current.priority);
         setPlanError(null);
         const ticket = ++planTicket.current;
-        const save = async () => {
+        pendingSaves.current++;
+        const attempt = async () => {
             // A later change is queued and sends this one with it.
             if (ticket !== planTicket.current) return;
             const send = (): PlanRequest | null => {
@@ -167,9 +195,58 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                 setPlanError(actionErrorText(err, 'Could not save the plan.'));
             }
         };
+        const save = async () => {
+            try {
+                await attempt();
+            } finally {
+                pendingSaves.current--;
+            }
+        };
         // The rejection handler keeps one failure from blocking every later save.
         planQueue.current = planQueue.current.then(save, save);
     };
+
+    /**
+     * Saves a typed note before the panel closes or switches issue. Without the columns the note cannot save, and it
+     * waits in storage instead, so the panel still closes.
+     */
+    const leave: PanelLeave = () => {
+        if (columns === null || (pendingSaves.current === 0 && noteText.current === savedNoteText.current)) return true;
+        return (async () => {
+            await planQueue.current;
+            if (noteText.current !== savedNoteText.current) {
+                queuePlan({ note: noteText.current || null });
+                await planQueue.current;
+            }
+            const saved = noteText.current === savedNoteText.current;
+            if (!saved) noteBoxRef.current?.querySelector('textarea')?.focus();
+            return saved;
+        })();
+    };
+    const leaveNow = useRef(leave);
+    useEffect(() => {
+        leaveNow.current = leave;
+        if (leaveRef) leaveRef.current = leave;
+    });
+    useEffect(
+        () => () => {
+            if (leaveRef) leaveRef.current = null;
+            // A route change closes the panel without asking. The note still tries to save, and stays in storage if it fails.
+            void leaveNow.current();
+        },
+        [leaveRef],
+    );
+
+    // Leaving the page with text not yet saved or sent asks first.
+    useEffect(() => {
+        const onUnload = (e: BeforeUnloadEvent) => {
+            if (noteText.current === savedNoteText.current && replyText.current.trim() === '') return;
+            e.preventDefault();
+            e.returnValue = '';
+        };
+        window.addEventListener('beforeunload', onUnload);
+        return () => window.removeEventListener('beforeunload', onUnload);
+    }, []);
 
     const failed = (err: unknown, fallback: string) => {
         if (errorCode(err) === GITHUB_SIGN_IN_NEEDED) onGitHubSignInNeeded();
@@ -187,6 +264,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
             const posted = await postComment(issueId, reply);
             setDetail((d) => (d ? { ...d, comments: [...d.comments, posted] } : d));
             setReply('');
+            replyText.current = '';
             writeDraft(issueId, '');
         } catch (err) {
             failed(err, 'Could not post the comment.');
@@ -198,6 +276,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     const insertSavedReply = (body: string) => {
         const next = reply.trim() === '' ? body : `${reply}\n\n${body}`;
         setReply(next);
+        replyText.current = next;
         writeDraft(issueId, next);
         setReplyError(undefined);
         // The text area keeps its own ref inside app-kit, so find it by its marker.
@@ -355,7 +434,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                         </ol>
                     )}
 
-                    <div className="flex flex-col gap-1.5 rounded-lg border border-amber-300 bg-amber-50 p-3">
+                    <div ref={noteBoxRef} className="flex flex-col gap-1.5 rounded-lg border border-amber-300 bg-amber-50 p-3">
                         <TextArea
                             label="Private note"
                             rows={2}
@@ -363,7 +442,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                             value={note}
                             disabled={planDisabled}
                             aria-describedby={planBlockedBy ? `${noteHelpId} ${planBlockedBy}` : noteHelpId}
-                            onChange={(e) => setNote(e.target.value)}
+                            onChange={(e) => showNote(e.target.value)}
                             onBlur={() => {
                                 if (note !== savedNote) queuePlan({ note: note || null });
                             }}
@@ -392,6 +471,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                             data-reply-box=""
                             onChange={(e) => {
                                 setReply(e.target.value);
+                                replyText.current = e.target.value;
                                 writeDraft(issueId, e.target.value);
                                 setReplyError(undefined);
                             }}

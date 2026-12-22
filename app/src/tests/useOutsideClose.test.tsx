@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useOutsideClose } from '@/lib/useOutsideClose';
 
 const close = vi.fn();
+const underneath = vi.fn();
 
 function Page({ active = true }: { active?: boolean }) {
     const panelRef = useRef<HTMLElement>(null);
@@ -14,6 +15,7 @@ function Page({ active = true }: { active?: boolean }) {
         <>
             <main>
                 <p>Empty board space</p>
+                <p onClick={underneath}>Under the panel</p>
                 <button type="button">Other card</button>
                 <button type="button" aria-expanded={menu} aria-controls={menu ? 'menu' : undefined} onClick={() => setMenu(!menu)}>
                     Repos
@@ -34,7 +36,10 @@ function Page({ active = true }: { active?: boolean }) {
     );
 }
 
-beforeEach(() => close.mockReset());
+beforeEach(() => {
+    close.mockReset();
+    underneath.mockReset();
+});
 
 describe('useOutsideClose', () => {
     it('a click on empty space outside the panel closes it', async () => {
@@ -112,6 +117,30 @@ describe('useOutsideClose', () => {
         await user.click(screen.getByRole('textbox', { name: 'Note' }));
         await user.click(screen.getByText('Empty board space'));
         expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('a tap closes it with no click after it, as iOS Safari sends none on plain content', () => {
+        render(<Page />);
+        const space = screen.getByText('Empty board space');
+        fireEvent.pointerDown(space, { pointerType: 'touch', isPrimary: true, button: 0, clientX: 10, clientY: 10 });
+        fireEvent.pointerUp(space, { pointerType: 'touch', isPrimary: true, button: 0, clientX: 11, clientY: 10 });
+        expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('the click and focus change that follow a closing tap do nothing', () => {
+        render(<Page />);
+        const space = screen.getByText('Under the panel');
+        fireEvent.pointerDown(space, { pointerType: 'touch', isPrimary: true, button: 0 });
+        fireEvent.pointerUp(space, { pointerType: 'touch', isPrimary: true, button: 0 });
+        expect(fireEvent.mouseDown(space)).toBe(false);
+        fireEvent.click(space);
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(underneath).not.toHaveBeenCalled();
+
+        // The next press is a new gesture.
+        fireEvent.pointerDown(space, { pointerType: 'mouse', isPrimary: true, button: 0 });
+        fireEvent.click(space);
+        expect(underneath).toHaveBeenCalledTimes(1);
     });
 
     it('does nothing while no panel is open', async () => {

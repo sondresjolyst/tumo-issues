@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { getRepoLabels } from '@/services/repos';
 import type { IssueLabel } from '@/services/types';
 import { LabelChip } from './LabelChip';
@@ -23,6 +23,7 @@ export function LabelEditor({ repoId, current, disabled, describedBy, onSave }: 
     const [picked, setPicked] = useState<string[]>([]);
     const [saving, setSaving] = useState(false);
     const buttonRef = useRef<HTMLButtonElement>(null);
+    const groupId = useId();
     const [shownRepoId, setShownRepoId] = useState(repoId);
 
     // A labels error belongs to the repo it came from.
@@ -76,6 +77,7 @@ export function LabelEditor({ repoId, current, disabled, describedBy, onSave }: 
                     disabled={disabled}
                     aria-describedby={describedBy}
                     aria-expanded={open}
+                    aria-controls={open ? groupId : undefined}
                     onClick={() => (open ? close() : start())}
                     className="rounded-full border border-dashed border-gray-400 bg-white px-2.5 py-0.5 text-xs text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:text-gray-500"
                 >
@@ -84,6 +86,7 @@ export function LabelEditor({ repoId, current, disabled, describedBy, onSave }: 
             </div>
             {open && (
                 <div
+                    id={groupId}
                     role="group"
                     aria-label="Labels"
                     className="flex flex-col gap-1 rounded-[10px] border border-gray-200 bg-white p-2 shadow-[0_12px_28px_rgba(17,24,39,.14)]"

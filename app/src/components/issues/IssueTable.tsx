@@ -65,7 +65,16 @@ export function IssueTable({ rows, columns, selected, onSelect, openIssueId, onO
                         const open = row.id === openIssueId;
                         const name = rowName(row);
                         return (
-                            <tr key={row.id} className={open ? 'bg-blue-50 shadow-[inset_3px_0_0_#1D4ED8]' : undefined}>
+                            // A click anywhere on the row opens the issue, as on the inbox. The title button is the keyboard's way in,
+                            // and the checkbox only selects.
+                            <tr
+                                key={row.id}
+                                data-opens-issue=""
+                                onClick={(e) => {
+                                    if (!(e.target as Element).closest('button, input, a, label')) onOpen(row);
+                                }}
+                                className={`cursor-pointer ${open ? 'bg-blue-50 shadow-[inset_3px_0_0_#1D4ED8]' : ''}`}
+                            >
                                 <td className={td}>
                                     <input
                                         type="checkbox"
