@@ -39,7 +39,8 @@ public interface IGitHubAppClient
 
     /// <summary>
     /// One issue or pull request by its number, or null when GitHub has it no more (404 or 410) while the repository
-    /// still answers. A repository that answers 404 or 410 too throws <see cref="GitHubRepositoryGoneException"/>.
+    /// still answers. A repository that answers 404 or 410 too throws <see cref="GitHubRepositoryGoneException"/>, and
+    /// any other refusal of the repository throws <see cref="GitHubUnavailableException"/>, so nothing is removed.
     /// </summary>
     Task<GhIssue?> GetIssueAsync(string fullName, int number, CancellationToken ct);
 }
@@ -139,7 +140,22 @@ public sealed partial class GitHubAppClient : IGitHubAppClient, IDisposable
             throw await TranslateAsync(failure.Status, fullName, installation: true, ct);
         }
 
-        await FetchAsync<GhRepository>(new Uri($"repos/{fullName}", UriKind.Relative), installation: true, fullName, ct);
+        try
+        {
+            using var repository = await SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri($"repos/{fullName}", UriKind.Relative)), bearer, ct);
+        }
+        catch (StatusFailure failure) when (failure.Status is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+        {
+            throw new GitHubRepositoryGoneException(fullName);
+        }
+        catch (StatusFailure failure) when (failure.Status == HttpStatusCode.Unauthorized)
+        {
+            throw await TranslateAsync(failure.Status, fullName, installation: true, ct);
+        }
+        catch (StatusFailure failure)
+        {
+            throw new GitHubUnavailableException($"GitHub answered {(int)failure.Status} for the repository.");
+        }
         return null;
     }
 

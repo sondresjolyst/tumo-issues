@@ -313,18 +313,21 @@ public sealed class RuleEndpoints : IEndpoint
     /// </summary>
     private static async Task<bool> LockRuleAsync(AppDbContext db, long id, CancellationToken ct)
     {
+        // Only the wait for the send lock is bounded. The rest of the transaction waits as before.
+        var before = await db.Database.SqlQuery<string>($"SELECT current_setting('lock_timeout') AS \"Value\"").SingleAsync(ct);
         var wait = ((long)OwnerWriteRunner.RuleLockWait.TotalMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
         await db.Database.ExecuteSqlAsync($"SELECT set_config('lock_timeout', {wait}, true)", ct);
         try
         {
             await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({OwnerWriteRunner.RuleLockNamespace}, {(int)id})", ct);
-            await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Rules\" WHERE \"Id\" = {id} FOR UPDATE", ct);
-            return true;
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable)
         {
             return false;
         }
+        await db.Database.ExecuteSqlAsync($"SELECT set_config('lock_timeout', {before}, true)", ct);
+        await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Rules\" WHERE \"Id\" = {id} FOR UPDATE", ct);
+        return true;
     }
 
     /// <summary>

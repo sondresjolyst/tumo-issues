@@ -222,10 +222,12 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         Assert.Equal([11], await LinkedPullNumbersAsync());
     }
 
-    [Fact]
-    public async Task Linked_pr_not_found_in_a_repo_the_app_cannot_reach_keeps_its_links()
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound, true)]
+    [InlineData(HttpStatusCode.Forbidden, false)]
+    public async Task Linked_pr_not_found_in_a_repo_the_app_cannot_reach_keeps_its_links(HttpStatusCode repoStatus, bool repoRemoved)
     {
-        factory.GitHub.Map(HttpMethod.Get, "/repos/owner/garge-app", _ => FakeGitHub.Json(new { message = "Not Found" }, HttpStatusCode.NotFound));
+        factory.GitHub.Map(HttpMethod.Get, "/repos/owner/garge-app", _ => FakeGitHub.Json(new { message = "No" }, repoStatus));
 
         await QuietPullAndCatchUpAsync();
 
@@ -233,6 +235,7 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         Assert.Empty(await WritesAsync());
         Assert.True(await QueryAsync(db => db.Issues.AnyAsync(i => i.RepositoryId == RepoA && i.Number == 10, Ct)));
         Assert.Equal([10, 11], await LinkedPullNumbersAsync());
+        Assert.Equal(repoRemoved, await QueryAsync(db => db.Repositories.Where(r => r.Id == RepoA).Select(r => r.RemovedAt != null).SingleAsync(Ct)));
     }
 
     [Fact]
