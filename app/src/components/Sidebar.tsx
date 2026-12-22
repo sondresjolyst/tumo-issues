@@ -74,20 +74,13 @@ export function Sidebar({ untriagedCount, login, monitorUrl, waitingRuleActions 
                 <Link {...linkProps('/rules')}>
                     Rules
                     {waitingRuleActions > 0 && (
-                        <span
-                            aria-label={`${waitingRuleActions} rule actions waiting`}
-                            className="rounded-full bg-blue-700 px-2 py-px text-xs text-white"
-                        >
-                            {waitingRuleActions}
+                        <span className="rounded-full bg-blue-700 px-2 py-px text-xs text-white">
+                            <span className="sr-only">{waitingRuleActions} rule actions waiting</span>
+                            <span aria-hidden="true">{waitingRuleActions}</span>
                         </span>
                     )}
                 </Link>
                 <Link {...linkProps('/settings')}>Settings</Link>
-            </div>
-            <div aria-live="polite" className="flex min-h-5 flex-col gap-1 px-3 text-xs text-gray-600">
-                {bulkRuns.map((run) => (
-                    <div key={run.id}>{formatBulkProgress(run)}</div>
-                ))}
             </div>
             {monitorUrl && (
                 <div className="flex flex-col gap-1 border-t border-gray-200 pt-4">
@@ -100,7 +93,12 @@ export function Sidebar({ untriagedCount, login, monitorUrl, waitingRuleActions 
                     </a>
                 </div>
             )}
-            <div className="mt-auto flex flex-col gap-1 pl-2 text-sm text-gray-700">
+            <div aria-live="polite" className="mt-auto flex max-h-16 min-h-5 flex-col gap-1 overflow-y-auto px-2 text-xs text-gray-600">
+                {bulkRuns.map((run) => (
+                    <div key={run.id}>{formatBulkProgress(run)}</div>
+                ))}
+            </div>
+            <div className="flex flex-col gap-1 pl-2 text-sm text-gray-700">
                 <div className="flex min-w-0 items-center gap-2">
                     <div
                         aria-hidden="true"

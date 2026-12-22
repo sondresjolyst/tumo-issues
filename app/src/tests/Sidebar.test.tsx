@@ -26,10 +26,10 @@ describe('Sidebar', () => {
         const { rerender } = render(<Sidebar {...base} />);
         const link = screen.getByRole('link', { name: 'Rules' });
         expect(link).toHaveAttribute('href', '/rules');
-        expect(screen.queryByLabelText(/rule actions waiting/)).toBeNull();
+        expect(screen.queryByText(/rule actions waiting/)).toBeNull();
         rerender(<Sidebar {...base} waitingRuleActions={3} />);
         expect(screen.getByRole('link', { name: /Rules/ })).toHaveAttribute('href', '/rules');
-        expect(screen.getByLabelText('3 rule actions waiting')).toHaveTextContent('3');
+        expect(screen.getByText('3 rule actions waiting')).toBeInTheDocument();
     });
 
     it('sidebar shows bulk progress', () => {
