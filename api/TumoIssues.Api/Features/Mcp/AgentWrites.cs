@@ -36,9 +36,9 @@ public sealed class AgentWrites(AppDbContext db, IOwnerWriteSignal signal, Owner
 
     /// <summary>
     /// Queues one write and waits up to <see cref="McpToolOptions.WriteWait"/> for it to settle. A comment the agent
-    /// already asked for in the last <see cref="RepeatWindow"/> answers with that write instead, so a retry never
-    /// posts twice. That includes a comment that failed in a way GitHub may have taken it. An issue that is no longer
-    /// listed fails at once.
+    /// already asked for answers with that write instead, at any age while it is unsent and for
+    /// <see cref="RepeatWindow"/> once it settled, so a retry never posts twice. That includes a comment that failed in
+    /// a way GitHub may have taken it. An issue that is no longer listed fails at once.
     /// </summary>
     public async Task<AgentWriteResult> QueueAsync(OwnerWriteKind kind, long issueId, string? value, CancellationToken ct)
     {
@@ -69,12 +69,14 @@ public sealed class AgentWrites(AppDbContext db, IOwnerWriteSignal signal, Owner
 
     private async Task<long?> RepeatedCommentAsync(long issueId, string? body, DateTimeOffset now, CancellationToken ct)
     {
+        // A comment that has not been sent yet can wait days for a sign-in, so it matches at any age.
         var since = now - RepeatWindow;
         var recent = await db.OwnerWrites.AsNoTracking()
             .Where(w => w.Origin == OwnerWriteOrigin.Agent && w.Kind == OwnerWriteKind.Comment && w.IssueId == issueId
-                && w.CreatedAt >= since
-                && ((w.Status != OwnerWriteStatus.Failed && w.Status != OwnerWriteStatus.NotAttempted)
-                    || (w.Status == OwnerWriteStatus.Failed && (w.Code == OwnerWriteRunner.Interrupted || w.Code == GitHubErrors.Unavailable))))
+                && (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting || w.Status == OwnerWriteStatus.Running
+                    || (w.CreatedAt >= since
+                        && (w.Status == OwnerWriteStatus.Done || w.Status == OwnerWriteStatus.Unchanged
+                            || (w.Status == OwnerWriteStatus.Failed && (w.Code == OwnerWriteRunner.Interrupted || w.Code == GitHubErrors.Unavailable))))))
             .OrderByDescending(w => w.Id)
             .Select(w => new { w.Id, w.Value })
             .ToListAsync(ct);

@@ -197,6 +197,23 @@ public sealed class AgentWritesTests(ApiFactory factory, PostgresFixture postgre
     }
 
     [Fact]
+    public async Task Repeated_agent_comment_still_waiting_for_sign_in_returns_the_first_write_after_the_window()
+    {
+        var issue = ReadSeed.Issue(Repo, 1);
+        await SeedAsync(issue);
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("DELETE FROM \"AspNetUserTokens\" WHERE \"LoginProvider\" = 'GitHub'", Ct));
+        var now = DateTimeOffset.UtcNow;
+        factory.Clock.Now = now;
+
+        var first = await QueueAsync(OwnerWriteKind.Comment, issue.Id, "Thanks");
+        factory.Clock.Now = now.AddMinutes(11);
+        var again = await QueueAsync(OwnerWriteKind.Comment, issue.Id, "Thanks");
+
+        Assert.Equal((first.WriteId, "waitingForSignIn"), (again.WriteId, again.Status));
+        Assert.Single(await RowsAsync());
+    }
+
+    [Fact]
     public async Task Repeated_agent_comment_after_a_failure_that_may_have_posted_returns_that_failure()
     {
         var issue = ReadSeed.Issue(Repo, 1);
