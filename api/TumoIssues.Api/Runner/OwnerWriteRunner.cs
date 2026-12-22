@@ -316,7 +316,7 @@ public sealed partial class OwnerWriteRunner(
             .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Queued)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(w => w.Status, OwnerWriteStatus.Running)
-                .SetProperty(w => w.EchoPending, w => w.Origin == OwnerWriteOrigin.Rule && (w.Kind == OwnerWriteKind.AddLabel || w.Kind == OwnerWriteKind.Comment)), ct);
+                .SetProperty(w => w.EchoPending, w => w.Kind == OwnerWriteKind.AddLabel || w.Kind == OwnerWriteKind.Comment), ct);
         if (claimed == 0)
             return RunOutcome.Skipped;
 
@@ -519,8 +519,8 @@ public sealed partial class OwnerWriteRunner(
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
                 await answer.Store(writer, ct);
                 // When the answer stored the label or comment, the webhook that echoes it changes nothing stored and
-                // fires no event, so no echo is waited for.
-                var storedOwn = write.Origin == OwnerWriteOrigin.Rule && events.RemoveWhere(answer.IsOwn) > 0;
+                // fires no event, so no echo is waited for. A bulk or agent write's own change fires from here.
+                var storedOwn = write.Origin != OwnerWriteOrigin.Rule || events.RemoveWhere(answer.IsOwn) > 0;
                 // A bulk or agent write is never a rule write's echo, even when a failed rule write made the same change.
                 if (write.Origin != OwnerWriteOrigin.Rule)
                     events.MarkAnswered(answer.IsOwn);

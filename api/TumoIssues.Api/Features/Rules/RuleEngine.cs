@@ -93,16 +93,21 @@ public sealed class RuleEngine(
         }
 
         var since = now - EchoWindow;
-        var recent = await db.OwnerWrites
-            .Where(w => w.IssueId == e.IssueId && w.Kind == kind && (w.Status == OwnerWriteStatus.Running || w.FinishedAt >= since)
-                && (w.Origin != OwnerWriteOrigin.Rule || w.EchoPending))
+        var pending = (await db.OwnerWrites
+            .Where(w => w.IssueId == e.IssueId && w.Kind == kind && w.EchoPending && (w.Status == OwnerWriteStatus.Running || w.FinishedAt >= since))
             .OrderBy(w => w.Id)
-            .ToListAsync(ct);
-        // The same change by the owner's bulk action or an agent, running or just ended, is theirs, even when its
-        // webhook comes before their answer is stored.
-        if (recent.Any(w => w.Origin != OwnerWriteOrigin.Rule && same(w.Value)))
+            .ToListAsync(ct)).Where(w => same(w.Value)).ToList();
+        var echo = pending.FirstOrDefault(w => w.Origin == OwnerWriteOrigin.Rule);
+        // The same change by a bulk or agent write that may have reached GitHub is theirs, even when its webhook comes
+        // before their answer is stored. Each such write claims one event. A rule write still running, or one that
+        // ended after it, is the likelier source, so its echo goes first.
+        var own = pending.FirstOrDefault(w => w.Origin != OwnerWriteOrigin.Rule);
+        if (own is not null && !(echo is not null && (echo.Status == OwnerWriteStatus.Running || echo.FinishedAt > own.FinishedAt)))
+        {
+            own.EchoPending = false;
             return false;
-        if (recent.FirstOrDefault(w => w.Origin == OwnerWriteOrigin.Rule && same(w.Value)) is not { } echo)
+        }
+        if (echo is null)
             return false;
         echo.EchoPending = false;
         return true;

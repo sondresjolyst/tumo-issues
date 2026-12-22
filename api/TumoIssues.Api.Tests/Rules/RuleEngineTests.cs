@@ -384,41 +384,78 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
         Assert.Equal([(IssueIdOf(1), "shipped"), (IssueIdOf(2), "shipped")], writes.Select(w => (w.IssueId, w.Value)));
     }
 
-    /// <summary>
-    /// A rule write of the label failed in a way GitHub may still have taken, so it keeps its echo flag. An agent then
-    /// adds the same label, and its webhook comes while the agent's write runs or shortly after it ended.
-    /// </summary>
-    [Theory]
-    [InlineData(OwnerWriteStatus.Running)]
-    [InlineData(OwnerWriteStatus.Done)]
-    public async Task Agent_label_webhook_is_no_echo_of_a_failed_rule_write(OwnerWriteStatus agentStatus)
-    {
-        var rule = await AddRuleAsync(RuleTrigger.LabelAdded, null, "customer", MarkTriaged);
-        await IssueEventAsync("opened", p => p["issue"]!["labels"] = Labels());
-        var now = DateTimeOffset.UtcNow;
-        await QueryAsync(db =>
+    private Task<int> AddLabelWriteAsync(OwnerWriteOrigin origin, OwnerWriteStatus status, bool echoPending, DateTimeOffset? finishedAt) =>
+        QueryAsync(db =>
         {
             db.OwnerWrites.Add(new OwnerWrite
             {
-                Kind = OwnerWriteKind.AddLabel, IssueId = IssueId, Value = "customer", Status = OwnerWriteStatus.Failed, Origin = OwnerWriteOrigin.Rule,
-                Code = GitHubErrors.Unavailable, EchoPending = true, CreatedAt = now, NotBefore = now, FinishedAt = now,
-            });
-            db.OwnerWrites.Add(new OwnerWrite
-            {
-                Kind = OwnerWriteKind.AddLabel, IssueId = IssueId, Value = "Customer", Status = agentStatus, Origin = OwnerWriteOrigin.Agent,
-                CreatedAt = now, NotBefore = now, FinishedAt = agentStatus == OwnerWriteStatus.Done ? now : null,
+                Kind = OwnerWriteKind.AddLabel, IssueId = IssueId, Value = "customer", Status = status, Origin = origin,
+                Code = status == OwnerWriteStatus.Failed ? GitHubErrors.Unavailable : null, EchoPending = echoPending,
+                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-2), NotBefore = DateTimeOffset.UtcNow.AddMinutes(-2), FinishedAt = finishedAt,
             });
             return db.SaveChangesAsync(Ct);
         });
 
-        await IssueEventAsync("labeled", p =>
+    private Task<HttpResponseMessage> LabelEventAsync(string action, string updatedAt, params string[] labels) =>
+        IssueEventAsync(action, p =>
         {
-            p["issue"]!["labels"] = Labels("customer");
-            p["issue"]!["updated_at"] = "2026-12-20T09:11:00Z";
+            p["issue"]!["labels"] = Labels(labels);
+            p["issue"]!["updated_at"] = updatedAt;
         });
 
+    private Task<bool> EchoPendingAsync(OwnerWriteOrigin origin) =>
+        QueryAsync(db => db.OwnerWrites.Where(w => w.Origin == origin).Select(w => w.EchoPending).SingleAsync(Ct));
+
+    /// <summary>
+    /// A rule write of the label failed in a way GitHub may still have taken, so it keeps its echo flag. An agent then
+    /// adds the same label, and its webhook comes while the agent's write runs or after it failed the same way.
+    /// </summary>
+    [Theory]
+    [InlineData(OwnerWriteStatus.Running)]
+    [InlineData(OwnerWriteStatus.Failed)]
+    public async Task Agent_label_webhook_is_no_echo_of_a_failed_rule_write(OwnerWriteStatus agentStatus)
+    {
+        var rule = await AddRuleAsync(RuleTrigger.LabelAdded, null, "customer", MarkTriaged);
+        await IssueEventAsync("opened", p => p["issue"]!["labels"] = Labels());
+        await AddLabelWriteAsync(OwnerWriteOrigin.Rule, OwnerWriteStatus.Failed, true, DateTimeOffset.UtcNow.AddMinutes(-2));
+        await AddLabelWriteAsync(OwnerWriteOrigin.Agent, agentStatus, true, agentStatus == OwnerWriteStatus.Failed ? DateTimeOffset.UtcNow : null);
+
+        await LabelEventAsync("labeled", "2026-12-20T09:11:00Z", "customer");
+
         Assert.Equal([rule.Id], (await RunsAsync()).Select(r => r.RuleId));
-        Assert.True((await WritesAsync()).Single(w => w.Origin == OwnerWriteOrigin.Rule).EchoPending);
+        Assert.True(await EchoPendingAsync(OwnerWriteOrigin.Rule));
+        Assert.False(await EchoPendingAsync(OwnerWriteOrigin.Agent));
+    }
+
+    [Fact]
+    public async Task Rule_echo_next_to_an_unchanged_agent_write_is_still_an_echo()
+    {
+        var rule = await AddRuleAsync(RuleTrigger.LabelAdded, null, "customer", MarkTriaged);
+        await IssueEventAsync("opened", p => p["issue"]!["labels"] = Labels());
+        await AddLabelWriteAsync(OwnerWriteOrigin.Agent, OwnerWriteStatus.Unchanged, false, DateTimeOffset.UtcNow);
+        await AddLabelWriteAsync(OwnerWriteOrigin.Rule, OwnerWriteStatus.Running, true, null);
+
+        await LabelEventAsync("labeled", "2026-12-20T09:11:00Z", "customer");
+
+        Assert.Empty(await RunsAsync());
+        Assert.False(await EchoPendingAsync(OwnerWriteOrigin.Rule));
+    }
+
+    [Fact]
+    public async Task Agent_write_claims_one_of_two_identical_label_events()
+    {
+        var rule = await AddRuleAsync(RuleTrigger.LabelAdded, null, "customer", MarkTriaged);
+        await IssueEventAsync("opened", p => p["issue"]!["labels"] = Labels());
+        await AddLabelWriteAsync(OwnerWriteOrigin.Rule, OwnerWriteStatus.Failed, true, DateTimeOffset.UtcNow.AddMinutes(-2));
+        await AddLabelWriteAsync(OwnerWriteOrigin.Agent, OwnerWriteStatus.Running, true, null);
+
+        await LabelEventAsync("labeled", "2026-12-20T09:11:00Z", "customer");
+        await LabelEventAsync("unlabeled", "2026-12-20T09:12:00Z");
+        await LabelEventAsync("labeled", "2026-12-20T09:13:00Z", "customer");
+
+        Assert.Equal([rule.Id], (await RunsAsync()).Select(r => r.RuleId));
+        Assert.False(await EchoPendingAsync(OwnerWriteOrigin.Agent));
+        Assert.False(await EchoPendingAsync(OwnerWriteOrigin.Rule));
     }
 
     [Fact]

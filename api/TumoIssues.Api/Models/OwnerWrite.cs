@@ -63,8 +63,9 @@ public sealed class OwnerWrite
     public int Attempts { get; set; }
 
     /// <summary>
-    /// Set while a rule write of a label or comment runs, so the webhook that echoes it back fires no rules. The
-    /// first echo clears it.
+    /// Set while a write of a label or comment may still come back by webhook. A rule write's echo fires no rules. A
+    /// bulk or agent write's webhook is its own change and is never taken as a rule write's echo. The first match
+    /// clears it, and so does a stored answer or an end that GitHub surely did not take.
     /// </summary>
     public bool EchoPending { get; set; }
 
