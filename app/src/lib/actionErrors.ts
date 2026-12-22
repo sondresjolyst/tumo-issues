@@ -17,6 +17,7 @@ const messages: Record<string, string> = {
     interrupted: 'The app restarted before it ran.',
     ruleOff: 'The rule was switched off before it ran.',
     ruleChanged: 'The rule was changed before it ran.',
+    closeFailed: 'The close did not go through.',
 };
 
 export const errorCode = (err: unknown): string | undefined => apiErrorCode(err);

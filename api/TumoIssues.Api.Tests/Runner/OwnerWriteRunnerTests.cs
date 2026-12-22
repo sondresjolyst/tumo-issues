@@ -322,7 +322,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
 
     /// <summary>
     /// A write queued by a rule transaction that began before the switch committed after it, so the switch did not
-    /// see it. A close put back behind its comment while the switch ran is queued again the same way.
+    /// see it. A close rule comment put back behind its close while the switch ran is queued again the same way.
     /// </summary>
     [Theory]
     [InlineData(false)]

@@ -92,8 +92,8 @@ test('an issue closes once all its linked pull requests merged, with one comment
     await expect
         .poll(async () => (await recordedWrites()).slice(before))
         .toEqual([
-            { method: 'POST', path: '/repos/owner/alpha/issues/7/comments', body: { body: 'Closed by #8 and #9.' }, login: 'owner' },
             { method: 'PATCH', path: '/repos/owner/alpha/issues/7', body: { state: 'closed', state_reason: 'completed' }, login: 'owner' },
+            { method: 'POST', path: '/repos/owner/alpha/issues/7/comments', body: { body: 'Closed by #8 and #9.' }, login: 'owner' },
         ]);
 
     await expect(async () => {
@@ -105,6 +105,6 @@ test('an issue closes once all its linked pull requests merged, with one comment
     await expect(closedCard).not.toContainText('PRs merged');
 
     await openRule(page, 'Close when all linked PRs merge');
-    await expect(runs(page).first()).toHaveText(/^alpha #7 · commented "Closed by #8 and #9\.", closed/);
+    await expect(runs(page).first()).toHaveText(/^alpha #7 · closed, commented "Closed by #8 and #9\."/);
     await shoot(page, 'rules');
 });

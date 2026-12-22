@@ -141,11 +141,11 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
     private static void AssertQueuedClose(List<OwnerWrite> writes, RuleRun run, string comment)
     {
         Assert.Equal(
-            [(OwnerWriteKind.Comment, comment, OwnerWriteStatus.Queued), (OwnerWriteKind.Close, null, OwnerWriteStatus.Queued)],
+            [(OwnerWriteKind.Close, null, OwnerWriteStatus.Queued), (OwnerWriteKind.Comment, comment, OwnerWriteStatus.Queued)],
             writes.Select(w => (w.Kind, w.Value, w.Status)));
         Assert.All(writes, w => Assert.Equal((IssueId, (long?)run.Id), (w.IssueId, w.RuleRunId)));
         Assert.Equal(
-            [(RuleActionKind.PostSavedReply, comment, "Queued", (long?)writes[0].Id), (RuleActionKind.Close, null, "Queued", writes[1].Id)],
+            [(RuleActionKind.Close, null, "Queued", (long?)writes[0].Id), (RuleActionKind.PostSavedReply, comment, "Queued", writes[1].Id)],
             run.Steps.Select(s => (s.Kind, s.Value, s.Status, s.OwnerWriteId)));
     }
 
@@ -169,9 +169,9 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         Assert.Equal(2, await factory.DrainAsync());
 
         var sent = RepoWrites();
-        Assert.Equal([(HttpMethod.Post, $"{IssuePath}/comments"), (HttpMethod.Patch, IssuePath)], sent.Select(r => (r.Method, r.Path)));
+        Assert.Equal([(HttpMethod.Patch, IssuePath), (HttpMethod.Post, $"{IssuePath}/comments")], sent.Select(r => (r.Method, r.Path)));
         Assert.All(sent, r => Assert.Equal("Bearer gho_fake_access", r.Authorization));
-        Assert.Equal("Closed by #10 and #11.", JsonElement.Parse(sent[0].Body).GetProperty("body").GetString());
+        Assert.Equal("Closed by #10 and #11.", JsonElement.Parse(sent[1].Body).GetProperty("body").GetString());
         Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
         var stored = await QueryAsync(async db => (
             (await db.Issues.SingleAsync(i => i.Id == IssueId, Ct)).State,
@@ -321,7 +321,7 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
     }
 
     [Fact]
-    public async Task Close_waits_for_a_comment_that_is_tried_again()
+    public async Task Comment_waits_for_a_close_that_is_tried_again()
     {
         var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
         factory.Clock.Now = now;
@@ -330,7 +330,7 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         await PullAsync(10, "Fixes #1", PullState.Merged, 10);
         MapCommentAndClose();
 
-        // The comment breaks before any request leaves, so it is tried again after the usual wait.
+        // The close breaks before any request leaves, so it is tried again after the usual wait.
         await using (var broken = factory.WithWebHostBuilder(b => b.ConfigureServices(s => s.AddScoped<IGitHubUserTokens, BrokenTokens>())))
             await Assert.ThrowsAnyAsync<Exception>(() => broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct));
         Assert.Equal(0, await factory.DrainAsync());
@@ -340,12 +340,12 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         factory.Clock.Now = now + OwnerWriteRunner.RetryWait;
         Assert.Equal(2, await factory.DrainAsync());
 
-        Assert.Equal([(HttpMethod.Post, $"{IssuePath}/comments"), (HttpMethod.Patch, IssuePath)], RepoWrites().Select(r => (r.Method, r.Path)));
+        Assert.Equal([(HttpMethod.Patch, IssuePath), (HttpMethod.Post, $"{IssuePath}/comments")], RepoWrites().Select(r => (r.Method, r.Path)));
         Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
     }
 
     [Fact]
-    public async Task Close_runs_after_its_comment_failed()
+    public async Task Issue_stays_closed_when_its_comment_fails()
     {
         await IssueAsync();
         await PullAsync(10, "Fixes #1", PullState.Open, 9);
@@ -355,8 +355,28 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
 
         await factory.DrainAsync();
 
-        Assert.Equal([OwnerWriteStatus.Failed, OwnerWriteStatus.Done], (await WritesAsync()).Select(w => w.Status));
+        Assert.Equal([OwnerWriteStatus.Done, OwnerWriteStatus.Failed], (await WritesAsync()).Select(w => w.Status));
         Assert.Equal(IssueState.Closed, await QueryAsync(db => db.Issues.Where(i => i.Id == IssueId).Select(i => i.State).SingleAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Close_rule_comment_is_not_posted_when_the_close_fails()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        MapCommentAndClose();
+        factory.GitHub.Map(HttpMethod.Patch, IssuePath, _ => FakeGitHub.Json(new { message = "Forbidden" }, HttpStatusCode.Forbidden));
+
+        await factory.DrainAsync();
+
+        Assert.Equal([(HttpMethod.Patch, IssuePath)], RepoWrites().Select(r => (r.Method, r.Path)));
+        var writes = await WritesAsync();
+        Assert.Equal(
+            [(OwnerWriteKind.Close, OwnerWriteStatus.Failed, "githubForbidden"), (OwnerWriteKind.Comment, OwnerWriteStatus.NotAttempted, OwnerWriteRunner.CloseFailed)],
+            writes.Select(w => (w.Kind, w.Status, w.Code)));
+        Assert.False(writes[1].EchoPending);
+        Assert.Equal(IssueState.Open, await QueryAsync(db => db.Issues.Where(i => i.Id == IssueId).Select(i => i.State).SingleAsync(Ct)));
     }
 
     [Fact]
