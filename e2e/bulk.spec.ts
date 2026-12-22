@@ -65,6 +65,9 @@ test('bulk actions reach GitHub per issue and report the issue that failed', asy
     await expect(page.getByRole('checkbox', { name: 'Select alpha #2' })).toBeChecked();
     await expect(page.getByText('1 selected')).toBeVisible();
     await expect(page.getByRole('checkbox', { name: 'Select alpha #1' })).toHaveCount(0);
+    // The ended run leaves no progress line on the page or in the sidebar, and Close works again.
+    await expect(page.getByText(/Closing:/)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
     expect((await writesSince(before)).map((w) => `${w.method} ${w.path}`)).toEqual([
         'PATCH /repos/owner/alpha/issues/1',
         'PATCH /repos/owner/alpha/issues/5',

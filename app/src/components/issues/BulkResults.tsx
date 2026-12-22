@@ -21,19 +21,26 @@ function reason(r: BulkResult): string {
     return codeText(r.code, 'The request failed.');
 }
 
-/** What a bulk run did, with each issue it did not finish and why. */
+/**
+ * What a bulk run did, with each issue it did not finish and why. While the run goes on it lists the misses so far,
+ * and the count comes when no issue is pending.
+ */
 export function BulkResults({ results, onDismiss }: { results: NamedBulkResult[]; onDismiss: () => void }) {
     const done = results.filter(isDone).length;
-    const missed = results.filter((r) => !isDone(r));
+    const missed = results.filter((r) => !isDone(r) && r.outcome !== 'Pending');
     const all = missed.length === 0;
+    const ended = results.every((r) => r.outcome !== 'Pending');
+    if (!ended && all) return null;
 
     return (
         <Alert variant={all ? 'success' : 'warning'}>
             <div className="flex items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-col gap-1.5">
-                    <p className="font-semibold">
-                        Done for {done} of {results.length} {results.length === 1 ? 'issue' : 'issues'}.
-                    </p>
+                    {ended && (
+                        <p className="font-semibold">
+                            Done for {done} of {results.length} {results.length === 1 ? 'issue' : 'issues'}.
+                        </p>
+                    )}
                     {missed.length > 0 && (
                         <ul className="flex flex-col gap-0.5">
                             {missed.map((r) => (

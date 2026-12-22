@@ -192,13 +192,26 @@ export interface IssueList {
     pageSize: number;
 }
 
-export type BulkOutcome = 'Done' | 'Unchanged' | 'Failed' | 'NotAttempted';
+/** `Pending` is a GitHub write still queued or running. */
+export type BulkOutcome = 'Done' | 'Unchanged' | 'Failed' | 'NotAttempted' | 'Pending';
 
 /** What a bulk action did to one issue. The code says why it failed or was not attempted. */
 export interface BulkResult {
     issueId: number;
     outcome: BulkOutcome;
     code: string | null;
+}
+
+/**
+ * A bulk action with one result per issue in request order. `id` is the background run of a GitHub action, null for a
+ * move or triage, which are final at once. `finished` counts the results that are not pending.
+ */
+export interface BulkRun {
+    id: number | null;
+    action: string;
+    total: number;
+    finished: number;
+    results: BulkResult[];
 }
 
 export interface SavedReply {

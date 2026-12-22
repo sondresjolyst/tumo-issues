@@ -8,8 +8,10 @@ import type { BoardColumn } from '@/services/types';
 export interface BulkBarProps {
     /** How many issues are selected. */
     selected: number;
-    /** True while an action runs. */
+    /** True while an action is being sent. */
     running: boolean;
+    /** The progress of the page's GitHub run while it is unfinished, such as "Closing: 12 of 44". */
+    progress: string | null;
     /** The labels that can be added: every label of the selected issues' repos. */
     addLabels: string[];
     addLabelsLoading: boolean;
@@ -148,6 +150,7 @@ function PickMenu({ label, noun, options, loading = false, disabled, describedBy
 export function BulkBar({
     selected,
     running,
+    progress,
     addLabels,
     addLabelsLoading,
     removeLabels,
@@ -158,19 +161,25 @@ export function BulkBar({
 }: BulkBarProps) {
     const noneId = useId();
     const signInId = useId();
+    const busyId = useId();
     const none = selected === 0;
     const localDisabled = none || running;
-    const githubDisabled = localDisabled || githubSignInNeeded;
+    // One GitHub run at a time from this page. Moves and triage never wait on GitHub.
+    const githubDisabled = localDisabled || githubSignInNeeded || progress !== null;
     const localReason = none ? noneId : undefined;
-    const githubReason = none ? noneId : githubSignInNeeded ? signInId : undefined;
+    const githubReason = none ? noneId : githubSignInNeeded ? signInId : progress !== null ? busyId : undefined;
     const labelOptions = (names: string[]) => names.map((name) => ({ key: name, label: name }));
 
     return (
         <div className="flex flex-col gap-2">
             {/* On its own line, so a longer or shorter status never moves the buttons. */}
-            <p className="text-[13px] text-gray-600">
+            <p className="truncate text-[13px] text-gray-600">
                 <span id={noneId}>{none ? 'Select issues to act on them' : `${selected} selected`}</span>
                 {running && ' · Working...'}
+                {progress !== null && ` · ${progress}`}
+                <span id={busyId} hidden>
+                    A bulk action is running
+                </span>
             </p>
             <div className="flex flex-wrap items-center gap-2">
                 <PickMenu

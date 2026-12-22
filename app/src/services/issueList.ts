@@ -1,11 +1,8 @@
 import { request } from '@sjolystinnovation/app-kit/api';
-import { errorCode, GITHUB_SIGN_IN_NEEDED, GITHUB_UNAVAILABLE } from '@/lib/actionErrors';
+import { errorCode } from '@/lib/actionErrors';
 import { issueFiltersToQuery, type IssueFilters } from '@/lib/issueFilters';
 import api from '@/services/api';
-import type { BulkResult, IssueList, IssueListState } from '@/services/types';
-
-/** The most issues the API takes in one bulk call. */
-export const BULK_BATCH = 100;
+import type { BulkRun, IssueList, IssueListState } from '@/services/types';
 
 export type BulkAction =
     | { kind: 'addLabel' | 'removeLabel'; label: string }
@@ -14,9 +11,6 @@ export type BulkAction =
     | { kind: 'triage' };
 
 export type IssueListQuery = IssueFilters & { state: IssueListState; page: number };
-
-// Without a token, or with GitHub down, every later issue would fail the same way.
-const STOP_CODES = new Set([GITHUB_SIGN_IN_NEEDED, GITHUB_UNAVAILABLE]);
 
 export const listIssues = (query: IssueListQuery): Promise<IssueList> => {
     const params = issueFiltersToQuery(query);
@@ -33,29 +27,24 @@ const bulkBody = (issueIds: number[], action: BulkAction) => ({
 });
 
 /**
- * Runs the action in batches, in order, and answers one result per issue in the order given. Once a batch says
- * GitHub needs a new sign-in or is not answering, or a whole batch fails, the rest is not sent.
+ * Sends the action for every issue in one request. A GitHub action answers at once with a run to follow by its id, a
+ * move or triage answers final. A refused request fails every issue with its code.
  */
-export async function runBulk(issueIds: number[], action: BulkAction): Promise<BulkResult[]> {
-    const results: BulkResult[] = [];
-    let stoppedBy: string | null | undefined;
-    for (let i = 0; i < issueIds.length; i += BULK_BATCH) {
-        const batch = issueIds.slice(i, i + BULK_BATCH);
-        if (stoppedBy !== undefined) {
-            const code = stoppedBy;
-            results.push(...batch.map((issueId): BulkResult => ({ issueId, outcome: 'NotAttempted', code })));
-            continue;
-        }
-        try {
-            const answer = await request(() => api.post<BulkResult[]>('/issues/bulk', bulkBody(batch, action)), 'Could not finish the action.');
-            results.push(...answer);
-            const stop = answer.find((r) => r.code !== null && STOP_CODES.has(r.code));
-            if (stop) stoppedBy = stop.code;
-        } catch (err) {
-            const code = errorCode(err) ?? null;
-            results.push(...batch.map((issueId): BulkResult => ({ issueId, outcome: 'Failed', code })));
-            stoppedBy = code;
-        }
+export async function runBulk(issueIds: number[], action: BulkAction): Promise<BulkRun> {
+    try {
+        return await request(() => api.post<BulkRun>('/issues/bulk', bulkBody(issueIds, action)), 'Could not finish the action.');
+    } catch (err) {
+        const code = errorCode(err) ?? null;
+        return {
+            id: null,
+            action: action.kind,
+            total: issueIds.length,
+            finished: issueIds.length,
+            results: issueIds.map((issueId) => ({ issueId, outcome: 'Failed', code })),
+        };
     }
-    return results;
 }
+
+/** The progress and results so far of a bulk run. */
+export const getBulkRun = (id: number): Promise<BulkRun> =>
+    request(() => api.get<BulkRun>(`/bulk-runs/${id}`), 'Could not load the progress.');
