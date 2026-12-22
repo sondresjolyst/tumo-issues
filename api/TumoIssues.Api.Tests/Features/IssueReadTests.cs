@@ -52,6 +52,44 @@ public sealed class IssueReadTests(ApiFactory factory) : IClassFixture<ApiFactor
     }
 
     [Fact]
+    public async Task Issue_detail_lists_linked_pull_requests_with_state()
+    {
+        var issue = ReadSeed.Issue(Repo, 1);
+        var open = ReadSeed.Issue(Repo, 12, 6006, i => i.IsPullRequest = true);
+        var merged = ReadSeed.Issue(Repo, 11, 6007, i =>
+        {
+            i.IsPullRequest = true;
+            i.State = IssueState.Closed;
+            i.MergedAt = T0;
+        });
+        var closed = ReadSeed.Issue(Repo, 13, 6008, i =>
+        {
+            i.IsPullRequest = true;
+            i.State = IssueState.Closed;
+        });
+        var unrelated = ReadSeed.Issue(Repo, 14, 6009, i => i.IsPullRequest = true);
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.Add(Repo);
+            db.Issues.AddRange(issue, open, merged, closed, unrelated);
+            db.PullRequestLinks.AddRange(
+                new PullRequestLink { RepositoryId = Repo.Id, PullRequestNumber = 12, IssueNumber = 1 },
+                new PullRequestLink { RepositoryId = Repo.Id, PullRequestNumber = 11, IssueNumber = 1 },
+                new PullRequestLink { RepositoryId = Repo.Id, PullRequestNumber = 13, IssueNumber = 1 },
+                new PullRequestLink { RepositoryId = Repo.Id, PullRequestNumber = 15, IssueNumber = 1 },
+                new PullRequestLink { RepositoryId = Repo.Id, PullRequestNumber = 14, IssueNumber = 2 });
+        });
+
+        var response = await GetAsync(issue.Id);
+
+        var detail = (await response.Content.ReadFromJsonAsync<IssueDetailDto>(ReadSeed.Json, Ct))!;
+        Assert.Equal(
+            [(11, "merged", "user6007"), (12, "open", "user6006"), (13, "closed", "user6008")],
+            detail.LinkedPullRequests.Select(p => (p.Number, p.State, p.AuthorLogin)));
+        Assert.Equal(("Issue 11", merged.HtmlUrl), (detail.LinkedPullRequests[0].Title, detail.LinkedPullRequests[0].HtmlUrl));
+    }
+
+    [Fact]
     public async Task Issue_detail_has_no_plan_before_planning()
     {
         var issue = ReadSeed.Issue(Repo, 1);

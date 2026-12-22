@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261221174256_SavedReplies";
+    public override string LastMigrationId => "20261222093849_BulkRuns";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -271,6 +271,34 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     });
             });
 
+        modelBuilder.Entity("TumoIssues.Api.Models.BulkRun", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Action")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Label")
+                    .HasColumnType("text");
+
+                b.Property<int>("Total")
+                    .HasColumnType("integer");
+
+                b.HasKey("Id");
+
+                b.HasIndex("CreatedAt");
+
+                b.ToTable("BulkRuns");
+            });
+
         modelBuilder.Entity("TumoIssues.Api.Models.Comment", b =>
             {
                 b.Property<long>("Id")
@@ -464,6 +492,64 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("Issues");
             });
 
+        modelBuilder.Entity("TumoIssues.Api.Models.OwnerWrite", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<int>("Attempts")
+                    .HasColumnType("integer");
+
+                b.Property<long?>("BulkRunId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Code")
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("EchoPending")
+                    .HasColumnType("boolean");
+
+                b.Property<DateTimeOffset?>("FinishedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<long>("IssueId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Kind")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("NotBefore")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("Position")
+                    .HasColumnType("integer");
+
+                b.Property<long?>("RuleRunId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Status")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Value")
+                    .HasColumnType("text");
+
+                b.HasKey("Id");
+
+                b.HasIndex("BulkRunId", "Position");
+
+                b.HasIndex("Status", "NotBefore", "Id");
+
+                b.ToTable("OwnerWrites");
+            });
+
         modelBuilder.Entity("TumoIssues.Api.Models.PlanItem", b =>
             {
                 b.Property<long>("IssueId")
@@ -502,6 +588,24 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("PlanItems");
             });
 
+        modelBuilder.Entity("TumoIssues.Api.Models.PullRequestLink", b =>
+            {
+                b.Property<long>("RepositoryId")
+                    .HasColumnType("bigint");
+
+                b.Property<int>("PullRequestNumber")
+                    .HasColumnType("integer");
+
+                b.Property<int>("IssueNumber")
+                    .HasColumnType("integer");
+
+                b.HasKey("RepositoryId", "PullRequestNumber", "IssueNumber");
+
+                b.HasIndex("RepositoryId", "IssueNumber");
+
+                b.ToTable("PullRequestLinks");
+            });
+
         modelBuilder.Entity("TumoIssues.Api.Models.Repository", b =>
             {
                 b.Property<long>("Id")
@@ -536,6 +640,139 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("FullName");
 
                 b.ToTable("Repositories");
+            });
+
+        modelBuilder.Entity("TumoIssues.Api.Models.Rule", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+                NpgsqlPropertyBuilderExtensions.HasIdentityOptions(id, 2L, null, null, null, null, null);
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("Enabled")
+                    .HasColumnType("boolean");
+
+                b.Property<bool>("IsBuiltIn")
+                    .HasColumnType("boolean");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Trigger")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("TriggerLabel")
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.ComplexCollection(typeof(List<Dictionary<string, object>>), "Actions", "TumoIssues.Api.Models.Rule.Actions#RuleAction", b1 =>
+                    {
+                        b1.IsRequired();
+
+                        b1.Property<long?>("ColumnId");
+
+                        b1.Property<string>("Kind")
+                            .IsRequired();
+
+                        b1.Property<string>("Label");
+
+                        b1.Property<long?>("SavedReplyId");
+
+                        b1
+                            .ToJson("Actions")
+                            .HasColumnType("jsonb");
+                    });
+
+                b.ComplexProperty(typeof(Dictionary<string, object>), "Conditions", "TumoIssues.Api.Models.Rule.Conditions#RuleConditions", b1 =>
+                    {
+                        b1.IsRequired();
+
+                        b1.Property<string>("Author");
+
+                        b1.PrimitiveCollection<string>("Labels")
+                            .IsRequired();
+
+                        b1.PrimitiveCollection<string>("RepositoryIds")
+                            .IsRequired();
+
+                        b1.Property<string>("Text");
+
+                        b1
+                            .ToJson("Conditions")
+                            .HasColumnType("jsonb");
+                    });
+
+                b.HasKey("Id");
+
+                b.ToTable("Rules");
+            });
+
+        modelBuilder.Entity("TumoIssues.Api.Models.RuleRun", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("EventKey")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("FiredAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<long>("IssueId")
+                    .HasColumnType("bigint");
+
+                b.Property<int>("Number")
+                    .HasColumnType("integer");
+
+                b.Property<string>("RepoName")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<long>("RuleId")
+                    .HasColumnType("bigint");
+
+                b.ComplexCollection(typeof(List<Dictionary<string, object>>), "Steps", "TumoIssues.Api.Models.RuleRun.Steps#RuleRunStep", b1 =>
+                    {
+                        b1.IsRequired();
+
+                        b1.Property<string>("Code");
+
+                        b1.Property<string>("Kind")
+                            .IsRequired();
+
+                        b1.Property<long?>("OwnerWriteId");
+
+                        b1.Property<string>("Status")
+                            .IsRequired();
+
+                        b1.Property<string>("Value");
+
+                        b1
+                            .ToJson("Steps")
+                            .HasColumnType("jsonb");
+                    });
+
+                b.HasKey("Id");
+
+                b.HasIndex("RuleId", "EventKey")
+                    .IsUnique();
+
+                b.HasIndex("RuleId", "FiredAt");
+
+                b.ToTable("RuleRuns");
             });
 
         modelBuilder.Entity("TumoIssues.Api.Models.SavedReply", b =>
@@ -788,6 +1025,14 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired();
             });
 
+        modelBuilder.Entity("TumoIssues.Api.Models.OwnerWrite", b =>
+            {
+                b.HasOne("TumoIssues.Api.Models.BulkRun", null)
+                    .WithMany()
+                    .HasForeignKey("BulkRunId")
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
         modelBuilder.Entity("TumoIssues.Api.Models.PlanItem", b =>
             {
                 b.HasOne("TumoIssues.Api.Models.BoardColumn", null)
@@ -806,6 +1051,24 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .WithMany()
                     .HasForeignKey("PreviousColumnId")
                     .OnDelete(DeleteBehavior.Restrict);
+            });
+
+        modelBuilder.Entity("TumoIssues.Api.Models.PullRequestLink", b =>
+            {
+                b.HasOne("TumoIssues.Api.Models.Repository", null)
+                    .WithMany()
+                    .HasForeignKey("RepositoryId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("TumoIssues.Api.Models.RuleRun", b =>
+            {
+                b.HasOne("TumoIssues.Api.Models.Rule", null)
+                    .WithMany()
+                    .HasForeignKey("RuleId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
             });
 
         modelBuilder.Entity("TumoIssues.Api.Models.SyncState", b =>

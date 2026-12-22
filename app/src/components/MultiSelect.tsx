@@ -17,6 +17,11 @@ export interface MultiSelectProps<V extends string | number> {
     onChange: (values: V[]) => void;
     /** The button text with nothing selected, such as "All repos". */
     noneText: string;
+    /** Keeps the label for screen readers only, for a row whose own text already says what is picked. */
+    hideLabel?: boolean;
+    disabled?: boolean;
+    /** The id of text that says more, such as why the field is disabled. */
+    describedBy?: string;
 }
 
 /** A button that opens a searchable list with checkboxes. */
@@ -27,6 +32,9 @@ export function MultiSelect<V extends string | number>({
     selected: selectedProp,
     onChange,
     noneText,
+    hideLabel = false,
+    disabled = false,
+    describedBy,
 }: MultiSelectProps<V>) {
     // The choice shows at once. The URL behind it updates in a later transition, and a box that waits for it flips back first.
     const propKey = selectedProp.join(',');
@@ -98,17 +106,21 @@ export function MultiSelect<V extends string | number>({
                 }
             }}
         >
-            <span id={labelId}>{label}</span>
+            <span id={labelId} className={hideLabel ? 'sr-only' : undefined}>
+                {label}
+            </span>
             <div className="relative">
                 <button
                     ref={buttonRef}
                     id={buttonId}
                     type="button"
                     aria-labelledby={`${labelId} ${buttonId}`}
+                    aria-describedby={describedBy}
+                    disabled={disabled}
                     aria-expanded={open}
                     aria-controls={open ? popoverId : undefined}
                     onClick={() => (open ? close() : setOpen(true))}
-                    className={`flex items-center gap-2 rounded-lg border bg-white px-2.5 py-[7px] text-sm text-gray-900 ${open ? 'border-blue-700' : 'border-gray-300'}`}
+                    className={`flex items-center gap-2 rounded-lg border bg-white px-2.5 py-[7px] text-sm text-gray-900 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500 ${open ? 'border-blue-700' : 'border-gray-300'}`}
                 >
                     {summary}
                     {!loading && more > 0 && (

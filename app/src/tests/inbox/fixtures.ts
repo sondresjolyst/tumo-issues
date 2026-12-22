@@ -51,6 +51,7 @@ export const issue = (over: Partial<IssueDetail> = {}): IssueDetail => ({
     labels: [{ name: 'bug', color: 'd73a4a' }],
     comments: [],
     plan: null,
+    linkedPullRequests: [],
     ...over,
 });
 

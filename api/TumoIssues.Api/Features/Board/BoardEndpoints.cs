@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TumoIssues.Api.Features.Issues;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
 
@@ -8,7 +9,10 @@ namespace TumoIssues.Api.Features.Board;
 
 public sealed record BoardCardDto(
     long IssueId, long RepositoryId, string RepoName, int Number, string Title, IssueState State, Priority Priority,
-    IssueLabelDto[] Labels, string AuthorLogin, bool AuthorIsBot, string Rank);
+    IssueLabelDto[] Labels, string AuthorLogin, bool AuthorIsBot, string Rank, PullRequestProgressDto? PullRequests);
+
+/// <summary>How many of an issue's linked pull requests merged, leaving out those closed without merging.</summary>
+public sealed record PullRequestProgressDto(int Merged, int Total);
 
 public sealed record BoardLaneDto(long Id, string Name, BoardColumnRole Role, int Total, BoardCardDto[] Cards);
 
@@ -70,11 +74,12 @@ public sealed class BoardEndpoints : IEndpoint
                 s.Issue.AuthorIsBot,
                 s.Plan.Rank,
             }).AsNoTracking().ToListAsync(ct);
+        var progress = await ProgressAsync(db, cards.Select(c => c.Id).ToArray(), ct);
         var columns = await db.BoardColumns.AsNoTracking().OrderBy(c => c.Position).ToListAsync(ct);
 
         var byColumn = cards.ToLookup(c => c.ColumnId, c => new BoardCardDto(
             c.Id, c.RepositoryId, c.RepoName, c.Number, c.Title, c.State, c.Priority,
-            c.Labels.Select(l => new IssueLabelDto(l.Name, l.Color)).ToArray(), c.AuthorLogin, c.AuthorIsBot, c.Rank));
+            c.Labels.Select(l => new IssueLabelDto(l.Name, l.Color)).ToArray(), c.AuthorLogin, c.AuthorIsBot, c.Rank, progress.GetValueOrDefault(c.Id)));
         var lanes = columns.Select(c =>
         {
             var lane = byColumn[c.Id].ToArray();
@@ -82,6 +87,22 @@ public sealed class BoardEndpoints : IEndpoint
         }).ToArray();
         var open = cards.Where(c => c.State == IssueState.Open).ToList();
         return Results.Ok(new BoardDto(lanes, open.Count, open.Select(c => c.RepositoryId).Distinct().Count()));
+    }
+
+    /// <summary>Progress for the issues that have a linked pull request open, from one grouped query.</summary>
+    private static async Task<Dictionary<long, PullRequestProgressDto>> ProgressAsync(AppDbContext db, long[] issueIds, CancellationToken ct)
+    {
+        var counts = await LinkedPullRequests.For(db)
+            .Where(p => issueIds.Contains(p.IssueId))
+            .GroupBy(p => p.IssueId)
+            .Select(g => new
+            {
+                IssueId = g.Key,
+                Open = g.Count(p => p.State == IssueState.Open),
+                Merged = g.Count(p => p.MergedAt != null),
+            })
+            .ToListAsync(ct);
+        return counts.Where(c => c.Open > 0).ToDictionary(c => c.IssueId, c => new PullRequestProgressDto(c.Merged, c.Open + c.Merged));
     }
 
     private static IResult Conflict(string code) => Results.Json(new { code }, statusCode: StatusCodes.Status409Conflict);

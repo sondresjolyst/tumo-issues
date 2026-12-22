@@ -117,4 +117,14 @@ describe('BoardView', () => {
         expect(nav.query.get('repos')).toBe('1');
         expect(await screen.findByRole('region', { name: 'Issue garge-app #212' })).toBeInTheDocument();
     });
+
+    it('card shows pr progress while linked prs are open', async () => {
+        vi.mocked(getBoard).mockResolvedValue(
+            board([[card(11, { pullRequests: { merged: 1, total: 3 } }), card(12, { pullRequests: { merged: 1, total: 1 } }), card(13)], [], [], []]),
+        );
+        render(<BoardView />);
+        expect(await screen.findByText('1 of 3 PRs merged')).toBeInTheDocument();
+        expect(screen.getByText('1 of 1 PR merged')).toBeInTheDocument();
+        expect(screen.getAllByText(/PRs? merged/)).toHaveLength(2);
+    });
 });

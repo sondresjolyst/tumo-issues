@@ -37,10 +37,24 @@ public interface IActingUser
     string? UserId { get; }
 }
 
-/// <summary>The signed-in user of the current request.</summary>
-public sealed class RequestActingUser(IHttpContextAccessor accessor) : IActingUser
+/// <summary>The signed-in user of the current request, or the user a background job set in <see cref="Override"/>.</summary>
+public sealed class ActingUser(IHttpContextAccessor accessor) : IActingUser
 {
-    public string? UserId => accessor.HttpContext?.User.GetUserId();
+    /// <summary>The user a background job acts for. It wins over the request's user.</summary>
+    public string? Override { get; set; }
+
+    public string? UserId => Override ?? accessor.HttpContext?.User.GetUserId();
+}
+
+/// <summary>
+/// Whether a request of the scope's <see cref="GitHubUserClient"/> started to go out. A caller whose write failed in an
+/// unexpected way reads it to tell a write GitHub never saw from one it may have taken.
+/// </summary>
+public sealed class GitHubRequestMarker
+{
+    public bool Sent { get; private set; }
+
+    internal void MarkSent() => Sent = true;
 }
 
 public sealed class GitHubSignInNeededException(string message) : Exception(message);
@@ -52,7 +66,8 @@ public sealed class GitHubForbiddenException(string message) : Exception(message
 public sealed class GitHubRejectedException(string message) : Exception(message);
 
 /// <summary>Acts for the <see cref="IActingUser"/>. The token is read per call and is never logged.</summary>
-public sealed class GitHubUserClient(HttpClient http, IGitHubUserTokens tokens, IActingUser user, TimeProvider time) : IGitHubUserClient
+public sealed class GitHubUserClient(HttpClient http, IGitHubUserTokens tokens, IActingUser user, TimeProvider time, GitHubRequestMarker marker)
+    : IGitHubUserClient
 {
     public const string HttpClientName = "GitHubUser";
 
@@ -129,6 +144,7 @@ public sealed class GitHubUserClient(HttpClient http, IGitHubUserTokens tokens, 
             request.Content = JsonContent.Create(body);
 
         HttpResponseMessage response;
+        marker.MarkSent();
         try
         {
             response = await http.SendAsync(request, ct);

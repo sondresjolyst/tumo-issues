@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using TumoIssues.Api.Features.Board;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
@@ -11,9 +12,10 @@ namespace TumoIssues.Api.Sync;
 /// <summary>
 /// Writes GitHub's view of repositories, issues and comments to the database. The webhooks, the catch-up sync and
 /// the owner's actions all write through it. Writing the same data twice changes nothing, and an update older than
-/// the stored one is skipped, because GitHub can deliver events out of order.
+/// the stored one is skipped, because GitHub can deliver events out of order. What rules can act on is reported to
+/// <see cref="RuleEvents"/>, and the caller decides whether it fires.
 /// </summary>
-public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonitor<OwnerOptions> owner)
+public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonitor<OwnerOptions> owner, RuleEvents events)
 {
     /// <summary>
     /// The <see cref="Issue.LastOtherActivityAt"/> of an issue that only the owner or bots have been active on.
@@ -64,7 +66,11 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
             .Select(i => (long?)i.Id)
             .FirstOrDefaultAsync(ct);
 
-    public async Task UpsertIssueAsync(GhIssue issue, long repositoryId, bool createInbox, CancellationToken ct)
+    /// <summary>
+    /// Stores an issue or pull request. <paramref name="isNew"/> says it was just opened, so it fires issue opened and,
+    /// unless the owner opened it, goes to the inbox.
+    /// </summary>
+    public async Task UpsertIssueAsync(GhIssue issue, long repositoryId, bool isNew, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(issue);
         var actor = Actor.From(issue.User, owner.CurrentValue);
@@ -84,32 +90,94 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
                 LastOwnerReplyAt = actor.IsOwner ? issue.CreatedAt : null,
             };
             Apply(stored, issue, actor);
+            if (stored.IsPullRequest)
+                await ApplyPullRequestAsync(stored, wasOpen: true, wasMerged: false, ct);
             if (!stored.IsPullRequest && stored.State == IssueState.Open)
                 db.PlanItems.Add(await NewPlanItemAsync(stored.Id, ct));
             db.Issues.Add(stored);
-            if (createInbox && !actor.IsOwner && !stored.IsPullRequest)
+            if (isNew && !actor.IsOwner && !stored.IsPullRequest)
                 db.InboxEntries.Add(actor.InboxEntry(stored.Id, null, InboxKind.IssueOpened, issue.CreatedAt));
+            if (isNew && !stored.IsPullRequest)
+                ReportOpened(stored.Id);
         }
         else
         {
             // A comment delivered before its issue's opened event stores the issue without an entry, so the entry
             // is added now. It is checked with a query, because a unique violation would roll back the whole delivery.
-            if (createInbox && !actor.IsOwner && !stored.IsPullRequest && !issue.IsPullRequest
+            if (isNew && !actor.IsOwner && !stored.IsPullRequest && !issue.IsPullRequest
                 && !await db.InboxEntries.AnyAsync(e => e.IssueId == stored.Id && e.CommentId == null, ct))
             {
                 db.InboxEntries.Add(actor.InboxEntry(stored.Id, null, InboxKind.IssueOpened, issue.CreatedAt));
                 await db.SaveChangesAsync(ct);
+                // Only here with the entry, because the owner's issues get none and would fire on every catch-up that lists them.
+                ReportOpened(stored.Id);
             }
 
             if (stored.UpdatedAt > issue.UpdatedAt)
                 return;
             var wasOpen = stored.State == IssueState.Open;
+            var wasMerged = stored.MergedAt is not null;
+            var labelsBefore = stored.Labels.Select(l => l.Name).ToList();
             Apply(stored, issue, actor);
+            if (stored.IsPullRequest)
+                await ApplyPullRequestAsync(stored, wasOpen, wasMerged, ct);
+            else
+                ReportAddedLabels(stored, labelsBefore);
             if (!stored.IsPullRequest && wasOpen != (stored.State == IssueState.Open))
                 await MovePlanItemAsync(stored, ct);
         }
 
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// Makes the stored links of a pull request equal to what its body closes now. Reports the linked issues when the
+    /// links changed or the pull request closed, and the merge when it merged.
+    /// </summary>
+    private async Task ApplyPullRequestAsync(Issue pull, bool wasOpen, bool wasMerged, CancellationToken ct)
+    {
+        var fullName = await db.Repositories.Where(r => r.Id == pull.RepositoryId).Select(r => r.FullName).SingleAsync(ct);
+        var stored = await db.PullRequestLinks
+            .Where(l => l.RepositoryId == pull.RepositoryId && l.PullRequestNumber == pull.Number)
+            .ToListAsync(ct);
+        var before = stored.Select(l => l.IssueNumber).ToHashSet();
+        var linked = PullRequestLinks.Replace(db, stored, pull.RepositoryId, fullName, pull.Number, pull.Body);
+
+        if (!before.SetEquals(linked) || (wasOpen && pull.State == IssueState.Closed))
+            events.LinksChanged(pull.RepositoryId, before.Union(linked).Order());
+
+        if (wasMerged || pull.MergedAt is null)
+            return;
+        var key = $"pr-merged:{pull.RepositoryId}:{pull.Number}";
+        if (linked.Count == 0)
+        {
+            // The run is logged on the pull request itself, with nothing to act on.
+            events.Add(new RuleEvent(RuleTrigger.PullRequestMerged, key, pull.Id, null, null, pull.Id));
+            return;
+        }
+        foreach (var number in linked.Order())
+        {
+            // An issue the app has not stored yet, such as in a repository waiting for its first sync, is skipped.
+            if (await FindIssueIdAsync(pull.RepositoryId, number, ct) is { } issueId)
+                events.Add(new RuleEvent(RuleTrigger.PullRequestMerged, $"{key}:{number}", issueId, null, null, pull.Id));
+        }
+    }
+
+    private void ReportOpened(long issueId) =>
+        events.Add(new RuleEvent(RuleTrigger.IssueOpened, $"issue-opened:{issueId}", issueId, null, null));
+
+    /// <summary>Reports each label on the issue that was not on it before, ignoring case.</summary>
+    private void ReportAddedLabels(Issue issue, IEnumerable<string> before)
+    {
+        var known = new HashSet<string>(before, StringComparer.OrdinalIgnoreCase);
+        foreach (var label in issue.Labels.Select(l => l.Name))
+        {
+            if (known.Add(label))
+            {
+                var key = $"label:{issue.Id}:{label.ToLowerInvariant()}:{issue.UpdatedAt.ToUnixTimeMilliseconds()}";
+                events.Add(new RuleEvent(RuleTrigger.LabelAdded, key, issue.Id, label, null));
+            }
+        }
     }
 
     /// <summary>
@@ -121,11 +189,18 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
         ArgumentNullException.ThrowIfNull(labels);
         if (await db.Issues.FindAsync([issueId], ct) is not { } stored)
             return;
+        var before = stored.Labels.Select(l => l.Name).ToList();
         stored.Labels = labels.Select(l => new IssueLabel { Name = l.Name, Color = l.Color }).ToList();
+        if (!stored.IsPullRequest)
+            ReportAddedLabels(stored, before);
         await db.SaveChangesAsync(ct);
     }
 
-    public async Task UpsertCommentAsync(GhComment comment, long issueId, bool createInbox, CancellationToken ct)
+    /// <summary>
+    /// Stores a comment. <paramref name="isNew"/> says it was just written, so it fires comment created and, unless the
+    /// owner wrote it, goes to the inbox.
+    /// </summary>
+    public async Task UpsertCommentAsync(GhComment comment, long issueId, bool isNew, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(comment);
         var issue = await db.Issues.FindAsync([issueId], ct)
@@ -150,8 +225,10 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
                 issue.LastOwnerReplyAt = comment.CreatedAt;
             if (actor.IsOther && issue.LastOtherActivityAt < comment.CreatedAt)
                 issue.LastOtherActivityAt = comment.CreatedAt;
-            if (createInbox && !actor.IsOwner && !issue.IsPullRequest)
+            if (isNew && !actor.IsOwner && !issue.IsPullRequest)
                 db.InboxEntries.Add(actor.InboxEntry(issueId, comment.Id, InboxKind.CommentCreated, comment.CreatedAt));
+            if (isNew && !issue.IsPullRequest)
+                events.Add(new RuleEvent(RuleTrigger.CommentCreated, $"comment:{comment.Id}", issueId, null, comment.Id));
         }
         else
         {

@@ -316,4 +316,30 @@ describe('IssuePanel', () => {
         await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'customer' })).toBeNull());
         expect(screen.getByText('customer')).toBeInTheDocument();
     });
+
+    it('panel lists linked pull requests with their state', async () => {
+        vi.mocked(getIssue).mockResolvedValue(
+            issue({
+                linkedPullRequests: [
+                    { number: 7, title: 'Fix the offline flag', state: 'merged', htmlUrl: 'https://github.com/x/y/pull/7', authorLogin: 'kari-n' },
+                    { number: 9, title: 'Retry the handshake', state: 'open', htmlUrl: 'https://github.com/x/y/pull/9', authorLogin: 'kari-n' },
+                ],
+            }),
+        );
+        render(<Harness />);
+        const panel = await screen.findByRole('region', { name: 'Issue garge-app #212' });
+        const list = await within(panel).findByRole('list', { name: 'Linked pull requests' });
+        const rows = within(list).getAllByRole('listitem');
+        expect(rows).toHaveLength(2);
+        expect(within(rows[0]).getByRole('link', { name: 'Fix the offline flag' })).toHaveAttribute('href', 'https://github.com/x/y/pull/7');
+        expect(rows[0]).toHaveTextContent('#7');
+        expect(rows[0]).toHaveTextContent('Merged');
+        expect(rows[1]).toHaveTextContent('Open');
+    });
+
+    it('panel leaves out the pull request section when none are linked', async () => {
+        render(<Harness />);
+        await screen.findByRole('region', { name: 'Issue garge-app #212' });
+        expect(screen.queryByText('Linked pull requests')).not.toBeInTheDocument();
+    });
 });

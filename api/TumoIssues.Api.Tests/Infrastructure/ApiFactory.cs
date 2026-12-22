@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
+using TumoIssues.Api.Runner;
 using TumoIssues.Api.Sync;
 using TumoIssues.Api.Tests.Fakes;
 using Xunit;
@@ -20,7 +21,8 @@ namespace TumoIssues.Api.Tests.Infrastructure;
 /// <summary>
 /// Hosts the API on a database of its own in the shared Postgres container, with GitHub replaced by
 /// <see cref="GitHub"/>. Use it as a class fixture, so each test class gets a fresh database. The catch-up service
-/// does not run, so it cannot race the tests. Add it back with <c>WithWebHostBuilder</c> to test it.
+/// and the owner write loop do not run, so they cannot race the tests. Tests run queued writes with
+/// <see cref="DrainAsync"/>. Add a service back with <c>WithWebHostBuilder</c> to test it.
 /// </summary>
 public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
@@ -97,6 +99,12 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         return client;
     }
 
+    /// <summary>The runner of queued GitHub writes. Its loop does not run in tests.</summary>
+    public OwnerWriteRunner Runner => Services.GetRequiredService<OwnerWriteRunner>();
+
+    /// <summary>Runs every queued write that is due, one at a time, and returns how many ran.</summary>
+    public Task<int> DrainAsync() => Runner.DrainAsync(TestContext.Current.CancellationToken);
+
     /// <summary>Drops the reused tokens of <see cref="SignedInClientAsync"/>.</summary>
     public void ForgetSignIns() => _tokens.Clear();
 
@@ -119,8 +127,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
             services.AddHttpClient(GitHubAppClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => GitHub);
             services.AddHttpClient(GitHubUserClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => GitHub);
             services.AddSingleton<TimeProvider>(Clock);
-            foreach (var catchUp in services.Where(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(CatchUpService)).ToList())
-                services.Remove(catchUp);
+            foreach (var loop in services.Where(d => d.ServiceType == typeof(IHostedService)
+                && (d.ImplementationType == typeof(CatchUpService) || d.ImplementationType == typeof(OwnerWriteService))).ToList())
+                services.Remove(loop);
             services.AddSingleton<IEndpoint, UnmarkedEndpoint>();
         });
     }

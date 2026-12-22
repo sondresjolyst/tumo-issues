@@ -32,7 +32,8 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await db.Database.ExecuteSqlRawAsync(
-            "TRUNCATE \"Repositories\", \"Issues\", \"Comments\", \"InboxEntries\", \"PlanItems\", \"SyncStates\", \"WebhookDeliveries\" CASCADE",
+            "TRUNCATE \"Repositories\", \"Issues\", \"Comments\", \"InboxEntries\", \"PlanItems\", \"SyncStates\", \"WebhookDeliveries\", "
+            + "\"RuleRuns\", \"OwnerWrites\", \"BulkRuns\" CASCADE",
             Ct);
         var queue = factory.Services.GetRequiredService<SyncQueue>();
         while (queue.Reader.TryRead(out _))
@@ -123,6 +124,38 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
     }
 
     [Fact]
+    public async Task Run_forgets_rule_runs_and_bulk_runs_older_than_ninety_days_with_their_writes()
+    {
+        DateTimeOffset old = T0.AddDays(-91), recent = T0.AddDays(-89);
+        OwnerWrite Write(DateTimeOffset at, long? ruleRunId = null, long? bulkRunId = null) => new()
+        {
+            Kind = OwnerWriteKind.Close, IssueId = 7, Status = OwnerWriteStatus.Done, RuleRunId = ruleRunId, BulkRunId = bulkRunId,
+            CreatedAt = at, NotBefore = at, FinishedAt = at,
+        };
+        RuleRun Run(DateTimeOffset at) => new() { RuleId = Rule.CloseRuleId, EventKey = $"close:{at.Ticks}", IssueId = 7, RepoName = "repo", Number = 7, FiredAt = at };
+        BulkRun Bulk(DateTimeOffset at) => new() { Action = "close", Total = 1, CreatedAt = at };
+        RuleRun[] runs = [Run(old), Run(recent)];
+        BulkRun[] bulks = [Bulk(old), Bulk(recent)];
+        await QueryAsync(async db =>
+        {
+            db.RuleRuns.AddRange(runs);
+            db.BulkRuns.AddRange(bulks);
+            await db.SaveChangesAsync(Ct);
+            db.OwnerWrites.AddRange(
+                Write(old, ruleRunId: runs[0].Id), Write(recent, ruleRunId: runs[1].Id),
+                Write(old, bulkRunId: bulks[0].Id), Write(recent, bulkRunId: bulks[1].Id));
+            return await db.SaveChangesAsync(Ct);
+        });
+
+        await RunAtAsync(T0);
+
+        Assert.Equal([runs[1].Id], await QueryAsync(db => db.RuleRuns.Select(r => r.Id).ToListAsync(Ct)));
+        Assert.Equal([bulks[1].Id], await QueryAsync(db => db.BulkRuns.Select(r => r.Id).ToListAsync(Ct)));
+        var writes = await QueryAsync(db => db.OwnerWrites.OrderBy(w => w.Id).Select(w => new { w.RuleRunId, w.BulkRunId }).ToListAsync(Ct));
+        Assert.Equal([(runs[1].Id, (long?)null), (null, bulks[1].Id)], writes.Select(w => (w.RuleRunId, w.BulkRunId)));
+    }
+
+    [Fact]
     public async Task Later_sync_creates_inbox_entries_for_missed_customer_comments()
     {
         Serve(RepoA, [Issue(RepoA, 1, Customer, T0.AddDays(-2), T0.AddDays(-1))]);
@@ -159,7 +192,7 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var writer = scope.ServiceProvider.GetRequiredService<IssueWriter>();
-            await writer.UpsertCommentAsync(comment, (RepoA.Id * 1000) + 1, createInbox: true, Ct);
+            await writer.UpsertCommentAsync(comment, (RepoA.Id * 1000) + 1, isNew: true, Ct);
         }
 
         Serve(RepoA, [Issue(RepoA, 1, Customer, T0.AddDays(-2), T0.AddMinutes(10))], [comment]);

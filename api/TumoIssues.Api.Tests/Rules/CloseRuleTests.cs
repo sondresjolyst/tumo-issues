@@ -1,0 +1,434 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using SjolystInnovation.AppKit.GitHub;
+using TumoIssues.Api.Features.Rules;
+using TumoIssues.Api.GitHub;
+using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
+using TumoIssues.Api.Sync;
+using TumoIssues.Api.Tests.Fakes;
+using TumoIssues.Api.Tests.Infrastructure;
+using Xunit;
+
+namespace TumoIssues.Api.Tests.Rules;
+
+public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactory>, IAsyncLifetime
+{
+    private const long RepoA = 700001;
+    private const string IssuePath = "/repos/owner/garge-app/issues/1";
+    private const long IssueId = 3100000001;
+    private static readonly GhRepository GargeApp = new(RepoA, "garge-app", "owner/garge-app", false, false,
+        "https://github.com/owner/garge-app", new GhRepositoryOwner(FakeGitHub.Owner.Id));
+    private static readonly DateTimeOffset ClosedAt = new(2026, 12, 21, 8, 0, 0, TimeSpan.Zero);
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        factory.GitHub.Reset();
+        factory.Clock.Now = null;
+        await QueryAsync(async db =>
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                "TRUNCATE \"Repositories\", \"Issues\", \"Comments\", \"InboxEntries\", \"PlanItems\", \"SyncStates\", \"WebhookDeliveries\", "
+                + "\"RuleRuns\", \"OwnerWrites\", \"BulkRuns\", \"PullRequestLinks\" CASCADE",
+                Ct);
+            return await db.Rules.Where(r => r.Id == Rule.CloseRuleId).ExecuteUpdateAsync(s => s.SetProperty(r => r.Enabled, true), Ct);
+        });
+        if (!await QueryAsync(db => db.UserTokens.AnyAsync(t => t.LoginProvider == "GitHub", Ct)))
+        {
+            using var client = factory.CreateClient();
+            var response = await client.PostAsJsonAsync("/api/auth/external/github", ApiFactory.SignInBody(), Ct);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    private async Task<HttpResponseMessage> PostAsync(string file, Action<JsonNode> edit, Guid? delivery = null)
+    {
+        var node = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Webhooks", "Payloads", file)))!;
+        edit(node);
+        var body = node.ToJsonString();
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/github/webhook")
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("X-GitHub-Event", file.Split('-')[0]);
+        request.Headers.Add("X-GitHub-Delivery", (delivery ?? Guid.NewGuid()).ToString());
+        request.Headers.Add("X-Hub-Signature-256", "sha256=" + Convert.ToHexStringLower(
+            HMACSHA256.HashData(Encoding.UTF8.GetBytes(ApiFactory.WebhookSecret), Encoding.UTF8.GetBytes(body))));
+        var response = await client.SendAsync(request, Ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return response;
+    }
+
+    /// <summary>Opens issue 1 of garge-app, or closes it.</summary>
+    private Task<HttpResponseMessage> IssueAsync(string action = "opened") =>
+        PostAsync("issues-opened.json", p =>
+        {
+            p["action"] = action;
+            p["issue"]!["number"] = 1;
+            p["issue"]!["id"] = IssueId;
+            if (action == "closed")
+            {
+                p["issue"]!["state"] = "closed";
+                p["issue"]!["closed_at"] = "2026-12-20T10:00:00Z";
+                p["issue"]!["updated_at"] = "2026-12-20T10:00:00Z";
+            }
+        });
+
+    private enum PullState
+    {
+        Open,
+        Merged,
+        ClosedUnmerged,
+    }
+
+    /// <summary>A <c>pull_request</c> event for pull request <paramref name="number"/> of garge-app, updated at <paramref name="hour"/>.</summary>
+    private Task<HttpResponseMessage> PullAsync(int number, string body, PullState state, int hour, string? action = null, Guid? delivery = null) =>
+        PostAsync("pull_request-opened.json", p =>
+        {
+            p["action"] = action ?? (state == PullState.Open ? "opened" : "closed");
+            p["number"] = number;
+            var pull = p["pull_request"]!;
+            pull["id"] = 2900000000 + number;
+            pull["number"] = number;
+            pull["body"] = body;
+            var at = new DateTimeOffset(2026, 12, 20, hour, 0, 0, TimeSpan.Zero).ToString("O");
+            pull["updated_at"] = at;
+            if (state != PullState.Open)
+            {
+                pull["state"] = "closed";
+                pull["closed_at"] = at;
+                pull["merged_at"] = state == PullState.Merged ? at : null;
+            }
+        }, delivery);
+
+    private async Task<T> QueryAsync<T>(Func<AppDbContext, Task<T>> query)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        return await query(scope.ServiceProvider.GetRequiredService<AppDbContext>());
+    }
+
+    private Task<List<RuleRun>> RunsAsync() => QueryAsync(db => db.RuleRuns.AsNoTracking().OrderBy(r => r.Id).ToListAsync(Ct));
+
+    private Task<List<OwnerWrite>> WritesAsync() => QueryAsync(db => db.OwnerWrites.AsNoTracking().OrderBy(w => w.Id).ToListAsync(Ct));
+
+    private List<RecordedRequest> RepoWrites() =>
+        [.. factory.GitHub.Requests.Where(r => r.Path.StartsWith("/repos/", StringComparison.Ordinal) && r.Method != HttpMethod.Get)];
+
+    /// <summary>Lets the fake GitHub take a comment on issue 1 and close it.</summary>
+    private void MapCommentAndClose()
+    {
+        factory.GitHub.Map(HttpMethod.Post, $"{IssuePath}/comments", r => FakeGitHub.Json(
+            new GhComment(2700000001, $"https://api.github.com/repos/owner/garge-app/issues/1", new GhUser(FakeGitHub.Owner.Id, FakeGitHub.Owner.Login, "User"),
+                JsonElement.Parse(r.Body).GetProperty("body").GetString(), ClosedAt, ClosedAt), HttpStatusCode.Created));
+        factory.GitHub.Map(HttpMethod.Patch, IssuePath, _ => FakeGitHub.Json(new GhIssue(IssueId, 1, "Sensor shows no humidity after update", "",
+            "closed", "completed", new GhUser(5005, "customer", "User"), [], null, ClosedAt.AddDays(-1), ClosedAt, ClosedAt,
+            "https://github.com/owner/garge-app/issues/1")));
+    }
+
+    private static void AssertQueuedClose(List<OwnerWrite> writes, RuleRun run, string comment)
+    {
+        Assert.Equal(
+            [(OwnerWriteKind.Comment, comment, OwnerWriteStatus.Queued), (OwnerWriteKind.Close, null, OwnerWriteStatus.Queued)],
+            writes.Select(w => (w.Kind, w.Value, w.Status)));
+        Assert.All(writes, w => Assert.Equal((IssueId, (long?)run.Id), (w.IssueId, w.RuleRunId)));
+        Assert.Equal(
+            [(RuleActionKind.PostSavedReply, comment, "Queued", (long?)writes[0].Id), (RuleActionKind.Close, null, "Queued", writes[1].Id)],
+            run.Steps.Select(s => (s.Kind, s.Value, s.Status, s.OwnerWriteId)));
+    }
+
+    [Fact]
+    public async Task Issue_closes_when_the_last_of_two_linked_prs_merges()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(11, "Fixes #1", PullState.Open, 9);
+
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        Assert.Empty(await RunsAsync());
+        Assert.Empty(await WritesAsync());
+
+        await PullAsync(11, "Fixes #1", PullState.Merged, 11);
+        var run = Assert.Single(await RunsAsync());
+        Assert.Equal((Rule.CloseRuleId, $"close:{IssueId}:10,11", IssueId, "garge-app", 1), (run.RuleId, run.EventKey, run.IssueId, run.RepoName, run.Number));
+        AssertQueuedClose(await WritesAsync(), run, "Closed by #10 and #11.");
+
+        MapCommentAndClose();
+        Assert.Equal(2, await factory.DrainAsync());
+
+        var sent = RepoWrites();
+        Assert.Equal([(HttpMethod.Post, $"{IssuePath}/comments"), (HttpMethod.Patch, IssuePath)], sent.Select(r => (r.Method, r.Path)));
+        Assert.All(sent, r => Assert.Equal("Bearer gho_fake_access", r.Authorization));
+        Assert.Equal("Closed by #10 and #11.", JsonElement.Parse(sent[0].Body).GetProperty("body").GetString());
+        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
+        var stored = await QueryAsync(async db => (
+            (await db.Issues.SingleAsync(i => i.Id == IssueId, Ct)).State,
+            await db.PlanItems.Where(p => p.IssueId == IssueId).Join(db.BoardColumns, p => p.ColumnId, c => c.Id, (p, c) => c.Role).SingleAsync(Ct)));
+        Assert.Equal((IssueState.Closed, BoardColumnRole.Done), stored);
+        Assert.Single(await RunsAsync());
+    }
+
+    [Fact]
+    public async Task Two_linked_prs_merging_at_once_close_the_issue_once()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(11, "Fixes #1", PullState.Open, 9);
+        using var stored = new CountdownEvent(2);
+        using var evaluated = new CountdownEvent(2);
+
+        // Each merge is stored in its own transaction, and neither is looked at before both are stored. Neither
+        // commits before both were looked at, unless one waits for the other, which then gets a moment to finish.
+        async Task MergeAsync(int number)
+        {
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await using var transaction = await db.Database.BeginTransactionAsync(Ct);
+            var at = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero);
+            await db.Issues.Where(i => i.RepositoryId == RepoA && i.Number == number).ExecuteUpdateAsync(s => s
+                .SetProperty(i => i.State, IssueState.Closed)
+                .SetProperty(i => i.ClosedAt, at)
+                .SetProperty(i => i.MergedAt, at), Ct);
+            stored.Signal();
+            await Task.Run(() => stored.Wait(TimeSpan.FromSeconds(30), Ct), Ct);
+            await scope.ServiceProvider.GetRequiredService<CloseRule>().EvaluateAsync(RepoA, 1, Ct);
+            evaluated.Signal();
+            await Task.Run(() => evaluated.Wait(TimeSpan.FromSeconds(2), Ct), Ct);
+            await transaction.CommitAsync(Ct);
+        }
+
+        await Task.WhenAll(Task.Run(() => MergeAsync(10), Ct), Task.Run(() => MergeAsync(11), Ct));
+
+        var run = Assert.Single(await RunsAsync());
+        AssertQueuedClose(await WritesAsync(), run, "Closed by #10 and #11.");
+    }
+
+    [Fact]
+    public async Task Unmerged_close_does_not_count()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(11, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        Assert.Empty(await WritesAsync());
+
+        await PullAsync(11, "Fixes #1", PullState.ClosedUnmerged, 11);
+
+        var run = Assert.Single(await RunsAsync());
+        Assert.Equal($"close:{IssueId}:10", run.EventKey);
+        AssertQueuedClose(await WritesAsync(), run, "Closed by #10.");
+    }
+
+    [Fact]
+    public async Task Lone_linked_pr_closed_unmerged_leaves_the_issue_open()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+
+        await PullAsync(10, "Fixes #1", PullState.ClosedUnmerged, 10);
+
+        Assert.Empty(await RunsAsync());
+        Assert.Empty(await WritesAsync());
+    }
+
+    [Fact]
+    public async Task Link_removed_by_an_edit_lets_the_issue_close()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(11, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        Assert.Empty(await WritesAsync());
+
+        await PullAsync(11, "Part of #1", PullState.Open, 11, action: "edited");
+
+        var run = Assert.Single(await RunsAsync());
+        AssertQueuedClose(await WritesAsync(), run, "Closed by #10.");
+    }
+
+    [Fact]
+    public async Task Closed_issue_is_never_reopened()
+    {
+        await IssueAsync();
+        await IssueAsync("closed");
+
+        await PullAsync(10, "Fixes #1", PullState.Open, 11);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 12);
+
+        Assert.Empty(await RunsAsync());
+        Assert.Empty(await WritesAsync());
+        Assert.Equal(IssueState.Closed, await QueryAsync(db => db.Issues.Where(i => i.Id == IssueId).Select(i => i.State).SingleAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Close_rule_runs_once_per_merged_set()
+    {
+        var start = new DateTimeOffset(2026, 12, 20, 8, 0, 0, TimeSpan.Zero);
+        factory.GitHub.Repos.Add(GargeApp);
+        factory.GitHub.Issues[GargeApp.FullName] = [];
+        factory.GitHub.InstallationTokenExpiresAt = start.AddDays(2);
+        factory.Clock.Now = start;
+        await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(11, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        var lastMerge = Guid.NewGuid();
+        await PullAsync(11, "Fixes #1", PullState.Merged, 11, delivery: lastMerge);
+        Assert.Equal($"close:{IssueId}:10,11", Assert.Single(await RunsAsync()).EventKey);
+
+        // The same merge delivered again and a catch-up that lists everything again.
+        await PullAsync(11, "Fixes #1", PullState.Merged, 11, delivery: lastMerge);
+        await PullAsync(11, "Fixes #1", PullState.Merged, 11);
+        var merged = new DateTimeOffset(2026, 12, 20, 11, 0, 0, TimeSpan.Zero);
+        factory.GitHub.Issues[GargeApp.FullName] =
+        [
+            new GhIssue(3100000011, 11, "Fix humidity reading", "Fixes #1", "closed", null, new GhUser(5005, "customer", "User"), [],
+                new GhPullRequestRef(merged), merged, merged, merged, "https://github.com/owner/garge-app/pull/11"),
+        ];
+        factory.Clock.Now = start.AddHours(4);
+        await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+        Assert.Single(await RunsAsync());
+        Assert.Equal(2, (await WritesAsync()).Count);
+
+        // The close failed on GitHub, then an edit of a merged pull request makes the rule look again at the same set.
+        await QueryAsync(db => db.OwnerWrites.ExecuteUpdateAsync(s => s.SetProperty(w => w.Status, OwnerWriteStatus.Failed), Ct));
+        await PullAsync(10, "Fixes #1, fixes #2", PullState.Merged, 12, action: "edited");
+
+        Assert.Single(await RunsAsync());
+        Assert.Equal(2, (await WritesAsync()).Count);
+    }
+
+    private sealed class BrokenTokens : IGitHubUserTokens
+    {
+        public Task<string?> GetAccessTokenAsync(string userId, CancellationToken ct) =>
+            throw new InvalidOperationException("The database went away.");
+
+        public Task RemoveTokensAsync(string userId, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Close_waits_for_a_comment_that_is_tried_again()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        factory.Clock.Now = now;
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        MapCommentAndClose();
+
+        // The comment breaks before any request leaves, so it is tried again after the usual wait.
+        await using (var broken = factory.WithWebHostBuilder(b => b.ConfigureServices(s => s.AddScoped<IGitHubUserTokens, BrokenTokens>())))
+            await Assert.ThrowsAnyAsync<Exception>(() => broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct));
+        Assert.Equal(0, await factory.DrainAsync());
+        Assert.Empty(RepoWrites());
+        Assert.Equal([OwnerWriteStatus.Queued, OwnerWriteStatus.Queued], (await WritesAsync()).Select(w => w.Status));
+
+        factory.Clock.Now = now + OwnerWriteRunner.RetryWait;
+        Assert.Equal(2, await factory.DrainAsync());
+
+        Assert.Equal([(HttpMethod.Post, $"{IssuePath}/comments"), (HttpMethod.Patch, IssuePath)], RepoWrites().Select(r => (r.Method, r.Path)));
+        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
+    }
+
+    [Fact]
+    public async Task Close_runs_after_its_comment_failed()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        MapCommentAndClose();
+        factory.GitHub.Map(HttpMethod.Post, $"{IssuePath}/comments", _ => FakeGitHub.Json(new { message = "Forbidden" }, HttpStatusCode.Forbidden));
+
+        await factory.DrainAsync();
+
+        Assert.Equal([OwnerWriteStatus.Failed, OwnerWriteStatus.Done], (await WritesAsync()).Select(w => w.Status));
+        Assert.Equal(IssueState.Closed, await QueryAsync(db => db.Issues.Where(i => i.Id == IssueId).Select(i => i.State).SingleAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Bulk_close_still_queued_does_not_hold_back_the_close_rule()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await QueryAsync(async db =>
+        {
+            var bulk = new BulkRun { Action = "close", Total = 1, CreatedAt = ClosedAt };
+            db.BulkRuns.Add(bulk);
+            await db.SaveChangesAsync(Ct);
+            db.OwnerWrites.Add(new OwnerWrite
+            {
+                Kind = OwnerWriteKind.Close, IssueId = IssueId, Status = OwnerWriteStatus.Queued, BulkRunId = bulk.Id, CreatedAt = ClosedAt, NotBefore = ClosedAt,
+            });
+            return await db.SaveChangesAsync(Ct);
+        });
+
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+
+        var run = Assert.Single(await RunsAsync());
+        AssertQueuedClose([.. (await WritesAsync()).Where(w => w.BulkRunId is null)], run, "Closed by #10.");
+    }
+
+    [Fact]
+    public async Task Pull_request_merged_while_the_close_waits_queues_no_second_comment()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        await QueryAsync(db => db.OwnerWrites.ExecuteUpdateAsync(s => s.SetProperty(w => w.Status, OwnerWriteStatus.Waiting), Ct));
+
+        await PullAsync(12, "Fixes #1", PullState.Open, 11);
+        await PullAsync(12, "Fixes #1", PullState.Merged, 12);
+
+        Assert.Single(await RunsAsync());
+        Assert.Equal(2, (await WritesAsync()).Count);
+    }
+
+    [Fact]
+    public async Task Close_rule_switched_off_does_nothing()
+    {
+        await QueryAsync(db => db.Rules.Where(r => r.Id == Rule.CloseRuleId).ExecuteUpdateAsync(s => s.SetProperty(r => r.Enabled, false), Ct));
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+
+        Assert.Empty(await RunsAsync());
+        Assert.Empty(await WritesAsync());
+    }
+
+    [Fact]
+    public async Task Close_rule_comment_is_not_posted_on_an_issue_closed_meanwhile()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        Assert.Equal(2, (await WritesAsync()).Count);
+
+        await IssueAsync("closed");
+        await factory.DrainAsync();
+
+        Assert.Empty(RepoWrites());
+        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Unchanged, w.Status));
+    }
+
+    [Theory]
+    [InlineData(new[] { 12 }, "Closed by #12.")]
+    [InlineData(new[] { 15, 12 }, "Closed by #12 and #15.")]
+    [InlineData(new[] { 18, 12, 15 }, "Closed by #12, #15 and #18.")]
+    public void CloseComment_lists_numbers_in_order(int[] numbers, string comment) =>
+        Assert.Equal(comment, CloseRule.CloseComment(numbers));
+}

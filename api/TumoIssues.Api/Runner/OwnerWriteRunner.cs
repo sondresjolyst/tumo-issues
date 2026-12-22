@@ -1,0 +1,524 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using SjolystInnovation.AppKit.GitHub;
+using TumoIssues.Api.Features.Rules;
+using TumoIssues.Api.GitHub;
+using TumoIssues.Api.Infrastructure;
+using TumoIssues.Api.Models;
+using TumoIssues.Api.Sync;
+
+namespace TumoIssues.Api.Runner;
+
+/// <summary>
+/// Sends the queued <see cref="OwnerWrite"/> rows to GitHub as the owner, one at a time in <see cref="OwnerWrite.Id"/>
+/// order, because GitHub asks for one user's writes to be made serially. Each row runs in a DI scope of its own.
+/// <see cref="OwnerWriteService"/> runs the loop. Rule writes without a valid owner token wait for the next sign-in.
+/// </summary>
+public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimeProvider time, ILogger<OwnerWriteRunner> logger)
+    : IOwnerWriteSignal, IDisposable
+{
+    /// <summary>The code of a write a stopped process left running. Whether GitHub took it is not known.</summary>
+    public const string Interrupted = "interrupted";
+
+    /// <summary>How many times a rule write is tried while GitHub is unavailable before it fails.</summary>
+    public const int MaxAttempts = 5;
+
+    /// <summary>How long a rule write waits after GitHub was unavailable and named no time.</summary>
+    public static readonly TimeSpan RetryWait = TimeSpan.FromMinutes(1);
+
+    private readonly SemaphoreSlim _wake = new(0, 1);
+    private readonly SemaphoreSlim _sending = new(1, 1);
+
+    public void Wake()
+    {
+        try
+        {
+            _wake.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // A wake is already pending, and one is enough.
+        }
+    }
+
+    /// <summary>Waits for <see cref="Wake"/>. Returns false when <paramref name="delay"/> runs out first.</summary>
+    public async Task<bool> WaitForWakeAsync(TimeSpan delay, CancellationToken stoppingToken)
+    {
+        using var timeout = new CancellationTokenSource(delay, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, timeout.Token);
+        try
+        {
+            await _wake.WaitAsync(linked.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Runs the queued rows that are due, one at a time, until none is left. Returns how many it took.</summary>
+    public async Task<int> DrainAsync(CancellationToken ct)
+    {
+        await _sending.WaitAsync(ct);
+        try
+        {
+            var count = 0;
+            while (await NextDueAsync(ct) is { } id)
+            {
+                if (await RunAsync(id, ct) is not (RunOutcome.Skipped or RunOutcome.Held))
+                    count++;
+            }
+            return count;
+        }
+        finally
+        {
+            _sending.Release();
+        }
+    }
+
+    /// <summary>Puts every waiting row back in the queue, after a sign-in brought a token. Returns how many.</summary>
+    public async Task<int> RequeueWaitingAsync(CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        return await db.OwnerWrites
+            .Where(w => w.Status == OwnerWriteStatus.Waiting)
+            .ExecuteUpdateAsync(s => s.SetProperty(w => w.Status, OwnerWriteStatus.Queued), ct);
+    }
+
+    /// <summary>
+    /// When the owner has a stored token, runs the waiting rows one by one from the oldest until one reaches GitHub.
+    /// When GitHub took that one, the rest go back in the queue. A token GitHub refuses so costs one request per
+    /// tick and parks only that row again. Rows that end without a GitHub call, such as a label already on, do not
+    /// prove the token, so the next one is tried.
+    /// </summary>
+    public async Task TickAsync(CancellationToken ct)
+    {
+        await _sending.WaitAsync(ct);
+        try
+        {
+            await using (var scope = scopes.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var owner = scope.ServiceProvider.GetRequiredService<IOptionsMonitor<OwnerOptions>>().CurrentValue;
+                var tokens = scope.ServiceProvider.GetRequiredService<IGitHubUserTokens>();
+                if (await OwnerAccount.FindUserIdAsync(db, owner, tokens, ct) is not { } userId
+                    || await tokens.GetAccessTokenAsync(userId, ct) is null)
+                    return;
+            }
+
+            while (await NextWaitingAsync(ct) is { } id)
+            {
+                switch (await RunAsync(id, ct))
+                {
+                    case RunOutcome.Sent:
+                        await RequeueWaitingAsync(ct);
+                        return;
+                    case RunOutcome.Parked or RunOutcome.Unreached or RunOutcome.Held:
+                        return;
+                }
+            }
+        }
+        finally
+        {
+            _sending.Release();
+        }
+    }
+
+    /// <summary>Puts the oldest due waiting row in the queue and returns its ID, or null when none is waiting.</summary>
+    private async Task<long?> NextWaitingAsync(CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var now = time.GetUtcNow();
+        while (await db.OwnerWrites
+                   .Where(w => w.Status == OwnerWriteStatus.Waiting && w.NotBefore <= now)
+                   .OrderBy(w => w.Id)
+                   .Select(w => (long?)w.Id)
+                   .FirstOrDefaultAsync(ct) is { } id)
+        {
+            if (await db.OwnerWrites
+                    .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Waiting)
+                    .ExecuteUpdateAsync(s => s.SetProperty(w => w.Status, OwnerWriteStatus.Queued), ct) == 1)
+                return id;
+        }
+        return null;
+    }
+
+    /// <summary>Fails the rows a stopped process left running. Runs once at start, before the first drain.</summary>
+    public async Task<int> FailInterruptedAsync(CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var now = time.GetUtcNow();
+        return await db.OwnerWrites
+            .Where(w => w.Status == OwnerWriteStatus.Running)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.Status, OwnerWriteStatus.Failed)
+                .SetProperty(w => w.Code, Interrupted)
+                .SetProperty(w => w.FinishedAt, now), ct);
+    }
+
+    public void Dispose()
+    {
+        _wake.Dispose();
+        _sending.Dispose();
+    }
+
+    private async Task<long?> NextDueAsync(CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var now = time.GetUtcNow();
+        return await db.OwnerWrites
+            .Where(w => w.Status == OwnerWriteStatus.Queued && w.NotBefore <= now)
+            .OrderBy(w => w.Id)
+            .Select(w => (long?)w.Id)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    /// <summary>How a row ended for the runner.</summary>
+    private enum RunOutcome
+    {
+        /// <summary>Another drain took the row first.</summary>
+        Skipped,
+
+        /// <summary>The stored issue settled the row without a GitHub call.</summary>
+        NotSent,
+
+        /// <summary>The owner had no valid token, so the row waits.</summary>
+        Parked,
+
+        /// <summary>GitHub gave no answer that proves the token, such as a timeout or a 502.</summary>
+        Unreached,
+
+        /// <summary>GitHub answered with the owner's token.</summary>
+        Sent,
+
+        /// <summary>The row waits for an earlier comment of its rule run, so it was put back without a GitHub call.</summary>
+        Held,
+    }
+
+    /// <summary>
+    /// Runs one queued row. Any failure other than GitHub's own answers still ends the row, so it never stays
+    /// running with its echo flag set. A row that never reached GitHub is tried again later. One that may have
+    /// reached it fails as interrupted and keeps the flag for the echo.
+    /// </summary>
+    private async Task<RunOutcome> RunAsync(long id, CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<AppDbContext>();
+
+        // The claim commits on its own before GitHub is called, so a webhook that echoes the write sees the flag.
+        var claimed = await db.OwnerWrites
+            .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Queued)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.Status, OwnerWriteStatus.Running)
+                .SetProperty(w => w.EchoPending, w => w.BulkRunId == null && (w.Kind == OwnerWriteKind.AddLabel || w.Kind == OwnerWriteKind.Comment)), ct);
+        if (claimed == 0)
+            return RunOutcome.Skipped;
+
+        try
+        {
+            var write = await db.OwnerWrites.AsNoTracking().SingleAsync(w => w.Id == id, ct);
+            if (await HoldBehindCommentAsync(db, write, ct))
+                return RunOutcome.Held;
+
+            // A write that waited for days checks the issue as it is stored now before it calls GitHub.
+            var target = await (
+                from i in db.Issues
+                join r in db.Repositories on i.RepositoryId equals r.Id
+                where i.Id == write.IssueId && !i.IsPullRequest && i.DeletedAt == null && r.RemovedAt == null
+                select new Target(r.Id, r.FullName, i.Number, i.State, i.Labels)).AsNoTracking().SingleOrDefaultAsync(ct);
+            if (target is null)
+            {
+                await FinishAsync(db, write, OwnerWriteStatus.Failed, GitHubErrors.IssueGone, ct);
+                return RunOutcome.NotSent;
+            }
+            var unchanged = write.Kind switch
+            {
+                OwnerWriteKind.AddLabel => target.Labels.Any(l => SameLabel(l.Name, write.Value)),
+                OwnerWriteKind.RemoveLabel => !target.Labels.Any(l => SameLabel(l.Name, write.Value)),
+                OwnerWriteKind.Close => target.State == IssueState.Closed,
+                // The close rule's comment only goes with its close, so an issue closed meanwhile gets neither.
+                OwnerWriteKind.Comment => target.State == IssueState.Closed && write.RuleRunId is { } runId
+                    && await db.RuleRuns.AnyAsync(r => r.Id == runId && r.RuleId == Rule.CloseRuleId, ct),
+                _ => false,
+            };
+            if (unchanged)
+            {
+                await FinishAsync(db, write, OwnerWriteStatus.Unchanged, null, ct);
+                return RunOutcome.NotSent;
+            }
+
+            var owner = services.GetRequiredService<IOptionsMonitor<OwnerOptions>>().CurrentValue;
+            services.GetRequiredService<ActingUser>().Override =
+                await OwnerAccount.FindUserIdAsync(db, owner, services.GetRequiredService<IGitHubUserTokens>(), ct);
+            var github = services.GetRequiredService<IGitHubUserClient>();
+            Answer? answer;
+            try
+            {
+                answer = await SendAsync(github, write, target, ct);
+            }
+            catch (Exception ex) when (GitHubErrors.CodeOf(ex) is { } code)
+            {
+                LogWriteFailed(logger, write.Id, code);
+                await FailAsync(db, write, code, (ex as GitHubUnavailableException)?.RetryAfter, ct);
+                return code switch
+                {
+                    GitHubErrors.SignInNeeded => RunOutcome.Parked,
+                    GitHubErrors.Unavailable when ex is GitHubUnavailableException { RetryAfter: null } => RunOutcome.Unreached,
+                    _ => RunOutcome.Sent,
+                };
+            }
+
+            if (answer is null)
+                await FinishAsync(db, write, OwnerWriteStatus.Unchanged, null, ct);
+            else
+                await StoreAsync(services, db, write, answer, ct);
+            return RunOutcome.Sent;
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            LogRunFailed(logger, id, ex);
+            db.ChangeTracker.Clear();
+            await EndBrokenRunAsync(db, id, services.GetRequiredService<GitHubRequestMarker>().Sent);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Puts a rule close back while an earlier comment of the same rule run has not ended, so the comment is posted
+    /// first, as when it is tried again after a break. A waiting comment makes the close wait too. A queued one lends
+    /// the close its time. A failed comment does not hold the close, because closing is the main action, and its own
+    /// row shows the failure. True when the close was put back.
+    /// </summary>
+    private async Task<bool> HoldBehindCommentAsync(AppDbContext db, OwnerWrite write, CancellationToken ct)
+    {
+        if (write.Kind != OwnerWriteKind.Close || write.RuleRunId is not { } runId)
+            return false;
+        var comment = await db.OwnerWrites.AsNoTracking()
+            .Where(w => w.RuleRunId == runId && w.Kind == OwnerWriteKind.Comment && w.Id < write.Id
+                && (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting || w.Status == OwnerWriteStatus.Running))
+            .OrderBy(w => w.Id)
+            .Select(w => new { w.Status, w.NotBefore })
+            .FirstOrDefaultAsync(ct);
+        if (comment is null)
+            return false;
+
+        // A comment still running belongs to another drain, so the close looks again after the usual wait.
+        var status = comment.Status == OwnerWriteStatus.Waiting ? OwnerWriteStatus.Waiting : OwnerWriteStatus.Queued;
+        var notBefore = comment.Status == OwnerWriteStatus.Running ? time.GetUtcNow() + RetryWait : comment.NotBefore;
+        await db.OwnerWrites
+            .Where(w => w.Id == write.Id && w.Status == OwnerWriteStatus.Running)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.Status, status)
+                .SetProperty(w => w.NotBefore, notBefore), ct);
+        return true;
+    }
+
+    /// <summary>
+    /// Ends a row whose run failed outside GitHub's answers. Without a GitHub call it goes back to the queue, up to
+    /// <see cref="MaxAttempts"/> tries. After the call started, whether GitHub took it is not known.
+    /// </summary>
+    private async Task EndBrokenRunAsync(AppDbContext db, long id, bool sent)
+    {
+        var now = time.GetUtcNow();
+        var row = db.OwnerWrites.Where(w => w.Id == id && w.Status == OwnerWriteStatus.Running);
+        if (sent)
+        {
+            await row.ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.Status, OwnerWriteStatus.Failed)
+                .SetProperty(w => w.Code, Interrupted)
+                .SetProperty(w => w.FinishedAt, now), CancellationToken.None);
+            return;
+        }
+        var notBefore = now + RetryWait;
+        await row.ExecuteUpdateAsync(s => s
+            .SetProperty(w => w.Status, w => w.Attempts + 1 >= MaxAttempts ? OwnerWriteStatus.Failed : OwnerWriteStatus.Queued)
+            .SetProperty(w => w.Code, w => w.Attempts + 1 >= MaxAttempts ? Interrupted : null)
+            .SetProperty(w => w.FinishedAt, w => w.Attempts + 1 >= MaxAttempts ? now : null)
+            .SetProperty(w => w.Attempts, w => w.Attempts + 1)
+            .SetProperty(w => w.EchoPending, false)
+            .SetProperty(w => w.NotBefore, notBefore), CancellationToken.None);
+    }
+
+    /// <summary>Sends the write. Null when GitHub says a label to remove was not on the issue.</summary>
+    private static async Task<Answer?> SendAsync(IGitHubUserClient github, OwnerWrite write, Target target, CancellationToken ct)
+    {
+        switch (write.Kind)
+        {
+            case OwnerWriteKind.AddLabel:
+                var added = await github.AddLabelAsync(target.FullName, target.Number, write.Value ?? "", ct);
+                return new Answer(
+                    (writer, token) => writer.ReplaceLabelsAsync(write.IssueId, added, token),
+                    e => e.Trigger == RuleTrigger.LabelAdded && SameLabel(e.Label, write.Value));
+            case OwnerWriteKind.RemoveLabel:
+                if (await github.RemoveLabelAsync(target.FullName, target.Number, write.Value ?? "", ct) is not { } left)
+                    return null;
+                return new Answer((writer, token) => writer.ReplaceLabelsAsync(write.IssueId, left, token), _ => false);
+            case OwnerWriteKind.Close:
+                // The writer moves a closed issue's plan item to Done.
+                var closed = await github.SetStateAsync(target.FullName, target.Number, IssueState.Closed, ct);
+                return new Answer((writer, token) => writer.UpsertIssueAsync(closed, target.RepositoryId, isNew: false, token), _ => false);
+            case OwnerWriteKind.Comment:
+                var comment = await github.CommentAsync(target.FullName, target.Number, write.Value ?? "", ct);
+                return new Answer(
+                    (writer, token) => writer.UpsertCommentAsync(comment, write.IssueId, isNew: true, token),
+                    e => e.Trigger == RuleTrigger.CommentCreated && e.CommentId == comment.Id);
+            default:
+                throw new InvalidOperationException($"Owner write {write.Id} has an unknown kind.");
+        }
+    }
+
+    private static bool SameLabel(string? a, string? b) =>
+        string.Equals(a?.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Stores GitHub's answer and marks the row done in one transaction, with the rules the stored change fires. A
+    /// rule write's own label or comment fires nothing, so rules never act on their own writes, but a change someone
+    /// else made just before still does. When the store fails, GitHub took the write anyway, so the row is done and
+    /// the webhook or the sync brings the stored issue up to date.
+    /// </summary>
+    private async Task StoreAsync(IServiceProvider services, AppDbContext db, OwnerWrite write, Answer answer, CancellationToken ct)
+    {
+        var events = services.GetRequiredService<RuleEvents>();
+        var writer = services.GetRequiredService<IssueWriter>();
+        var rules = services.GetRequiredService<RuleEngine>();
+        try
+        {
+            await db.RetryOnUniqueViolationAsync(async () =>
+            {
+                // What a failed try reported is gone with its rollback.
+                events.Clear();
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+                await answer.Store(writer, ct);
+                // When the answer stored the label or comment, the webhook that echoes it changes nothing stored and
+                // fires no event, so no echo is waited for.
+                var storedOwn = write.BulkRunId is null && events.RemoveWhere(answer.IsOwn) > 0;
+                await rules.FireAsync(ct);
+                await MarkDoneAsync(db, write.Id, ct, noEcho: storedOwn);
+                await transaction.CommitAsync(ct);
+            });
+        }
+        catch (Exception ex)
+        {
+            LogStoreFailed(logger, write.Id, ex.GetType().Name);
+            db.ChangeTracker.Clear();
+            events.Clear();
+            await MarkDoneAsync(db, write.Id, CancellationToken.None);
+            if (ex is OperationCanceledException && ct.IsCancellationRequested)
+                throw;
+        }
+    }
+
+    /// <summary>
+    /// Clears <see cref="OwnerWrite.EchoPending"/> when <paramref name="noEcho"/> says no echo will come. Otherwise
+    /// it is left alone, because the echo may have cleared it meanwhile.
+    /// </summary>
+    private Task<int> MarkDoneAsync(AppDbContext db, long id, CancellationToken ct, bool noEcho = false)
+    {
+        var now = time.GetUtcNow();
+        return db.OwnerWrites
+            .Where(w => w.Id == id)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.Status, OwnerWriteStatus.Done)
+                .SetProperty(w => w.Code, (string?)null)
+                .SetProperty(w => w.EchoPending, w => w.EchoPending && !noEcho)
+                .SetProperty(w => w.FinishedAt, now), ct);
+    }
+
+    /// <summary>Ends a row that changed nothing on GitHub, so no echo comes and the flag is cleared.</summary>
+    private Task<int> FinishAsync(AppDbContext db, OwnerWrite write, OwnerWriteStatus status, string? code, CancellationToken ct)
+    {
+        var now = time.GetUtcNow();
+        return db.OwnerWrites
+            .Where(w => w.Id == write.Id)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(w => w.Status, status)
+                .SetProperty(w => w.Code, code)
+                .SetProperty(w => w.EchoPending, false)
+                .SetProperty(w => w.FinishedAt, now), ct);
+    }
+
+    /// <summary>
+    /// A rule write without a token waits, and so does every other queued rule write. A rule write GitHub cannot take
+    /// now is tried again later, and the other queued rule writes wait as long, since GitHub's limit holds for all.
+    /// A bulk write without a token or with GitHub unavailable stops the rest of its own run. Another bulk run keeps
+    /// going and gets GitHub's own answer. Other failures fail the row only.
+    /// </summary>
+    private async Task FailAsync(AppDbContext db, OwnerWrite write, string code, TimeSpan? retryAfter, CancellationToken ct)
+    {
+        var now = time.GetUtcNow();
+        var isRule = write.BulkRunId is null;
+        if (isRule && code == GitHubErrors.SignInNeeded)
+        {
+            await db.OwnerWrites
+                .Where(w => w.Id == write.Id || (w.Status == OwnerWriteStatus.Queued && w.BulkRunId == null))
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(w => w.Status, OwnerWriteStatus.Waiting)
+                    .SetProperty(w => w.EchoPending, false), ct);
+            return;
+        }
+
+        // Without a rate limit wait, GitHub may have taken the write, such as on a timeout or a 502. A label or a
+        // close is safe to send again, a comment would be posted twice.
+        var mayHaveWritten = code == GitHubErrors.Unavailable && retryAfter is null;
+        if (isRule && code == GitHubErrors.Unavailable && write.Attempts + 1 < MaxAttempts
+            && !(write.Kind == OwnerWriteKind.Comment && mayHaveWritten))
+        {
+            var notBefore = now + (retryAfter ?? RetryWait);
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            await db.OwnerWrites
+                .Where(w => w.Id == write.Id)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(w => w.Status, OwnerWriteStatus.Queued)
+                    .SetProperty(w => w.EchoPending, false)
+                    .SetProperty(w => w.Attempts, write.Attempts + 1)
+                    .SetProperty(w => w.NotBefore, notBefore), ct);
+            await db.OwnerWrites
+                .Where(w => w.Status == OwnerWriteStatus.Queued && w.BulkRunId == null && w.NotBefore < notBefore)
+                .ExecuteUpdateAsync(s => s.SetProperty(w => w.NotBefore, notBefore), ct);
+            await transaction.CommitAsync(ct);
+            return;
+        }
+
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            await db.OwnerWrites
+                .Where(w => w.Id == write.Id)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(w => w.Status, OwnerWriteStatus.Failed)
+                    .SetProperty(w => w.Code, code)
+                    .SetProperty(w => w.EchoPending, w => w.EchoPending && mayHaveWritten)
+                    .SetProperty(w => w.Attempts, code == GitHubErrors.Unavailable ? write.Attempts + 1 : write.Attempts)
+                    .SetProperty(w => w.FinishedAt, now), ct);
+            if (!isRule && code is GitHubErrors.SignInNeeded or GitHubErrors.Unavailable)
+            {
+                await db.OwnerWrites
+                    .Where(w => w.Status == OwnerWriteStatus.Queued && w.BulkRunId == write.BulkRunId)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(w => w.Status, OwnerWriteStatus.NotAttempted)
+                        .SetProperty(w => w.Code, code)
+                        .SetProperty(w => w.FinishedAt, now), ct);
+            }
+            await transaction.CommitAsync(ct);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Owner write {WriteId} failed outside GitHub's answers")]
+    private static partial void LogRunFailed(ILogger logger, long writeId, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Owner write {WriteId} failed on GitHub with {Code}")]
+    private static partial void LogWriteFailed(ILogger logger, long writeId, string code);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "GitHub took owner write {WriteId} but the local write failed with {ExceptionType}")]
+    private static partial void LogStoreFailed(ILogger logger, long writeId, string exceptionType);
+
+    private sealed record Target(long RepositoryId, string FullName, int Number, IssueState State, List<IssueLabel> Labels);
+
+    /// <summary>GitHub's answer: how to store it, and which collected event is the write itself.</summary>
+    private sealed record Answer(Func<IssueWriter, CancellationToken, Task> Store, Predicate<RuleEvent> IsOwn);
+}

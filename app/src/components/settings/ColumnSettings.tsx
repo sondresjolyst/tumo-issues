@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Alert, ConfirmDialog } from '@sjolystinnovation/app-kit/ui';
 import { actionErrorText, errorCode } from '@/lib/actionErrors';
 import { createColumn, deleteColumn, getColumns, renameColumn, reorderColumns } from '@/services/board';
+import { getRules, ruleInUse } from '@/services/rules';
 import type { BoardColumn } from '@/services/types';
 import { fieldClass, primaryButtonClass, smallButtonClass } from './classes';
 
@@ -14,6 +15,7 @@ const messages: Record<string, string> = {
     columnNameTaken: 'Another column has that name.',
     columnLimit: 'Twelve columns is the most.',
     boardConflict: 'A card changed while the column was being deleted. Delete it again.',
+    columnInRule: 'A rule moves cards to this column. Change the rule first.',
 };
 
 const failureText = (err: unknown, fallback: string) => {
@@ -34,14 +36,16 @@ interface ColumnRowProps {
     onRename: (id: number, name: string) => Promise<string | null>;
     onMove: (id: number, by: -1 | 1) => void;
     onDelete: (column: BoardColumn) => void;
+    /** The rule that moves cards to this column, which keeps it from being deleted. */
+    usedBy: string | undefined;
 }
 
-function ColumnRow({ column, first, last, busy, onRename, onMove, onDelete }: ColumnRowProps) {
+function ColumnRow({ column, first, last, busy, onRename, onMove, onDelete, usedBy }: ColumnRowProps) {
     const [draft, setDraft] = useState(column.name);
     const [error, setError] = useState<string | null>(null);
     const errorId = useId();
     const reasonId = useId();
-    const reason = lockReason[column.role];
+    const reason = lockReason[column.role] ?? (usedBy ? `Used by the rule ${usedBy}` : undefined);
 
     // A saved rename, from here or a reload, becomes the field's text.
     const [savedName, setSavedName] = useState(column.name);
@@ -130,9 +134,10 @@ interface DeleteDialogProps {
     defaultTarget: number;
     onDeleted: () => void;
     onClose: () => void;
+    onInRule: (rule: string) => void;
 }
 
-function DeleteDialog({ column, others, defaultTarget, onDeleted, onClose }: DeleteDialogProps) {
+function DeleteDialog({ column, others, defaultTarget, onDeleted, onClose, onInRule }: DeleteDialogProps) {
     const [target, setTarget] = useState(defaultTarget);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -144,6 +149,13 @@ function DeleteDialog({ column, others, defaultTarget, onDeleted, onClose }: Del
             await deleteColumn(column.id, target);
             onDeleted();
         } catch (err) {
+            const rule = ruleInUse(err);
+            if (errorCode(err) === 'columnInRule' && rule) {
+                // The row says why from now on.
+                onInRule(rule);
+                onClose();
+                return;
+            }
             setError(failureText(err, 'Could not delete the column.'));
             setBusy(false);
         }
@@ -179,6 +191,10 @@ export function ColumnSettings() {
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     const [deleting, setDeleting] = useState<BoardColumn | null>(null);
+    // Column id to the name of a rule that moves cards there.
+    const [inRule, setInRule] = useState<ReadonlyMap<number, string>>(new Map());
+    // The rows wait for the rules too, so a reason never appears under a row already on screen.
+    const [rulesSettled, setRulesSettled] = useState(false);
     const [newName, setNewName] = useState('');
     const [addError, setAddError] = useState<string | null>(null);
     const listRef = useRef<HTMLUListElement>(null);
@@ -200,6 +216,19 @@ export function ColumnSettings() {
         getColumns().then(
             (list) => active && setColumns(list),
             (err: unknown) => active && setError(err instanceof Error ? err.message : 'Could not load the columns.'),
+        );
+        // Without the rules the delete stays open, and the API still refuses a column a rule uses.
+        getRules().then(
+            (rules) => {
+                if (!active) return;
+                const used = new Map<number, string>();
+                for (const rule of [...rules].sort((a, b) => a.id - b.id))
+                    for (const action of rule.actions)
+                        if (action.kind === 'MoveToColumn' && action.columnId !== null && !used.has(action.columnId)) used.set(action.columnId, rule.name);
+                setInRule(used);
+                setRulesSettled(true);
+            },
+            () => active && setRulesSettled(true),
         );
         return () => {
             active = false;
@@ -277,8 +306,8 @@ export function ColumnSettings() {
                 Board columns
             </h2>
             {error && <Alert variant="error">{error}</Alert>}
-            {!columns && !error && <p className="text-sm text-gray-600">Loading...</p>}
-            {columns && (
+            {(!columns || !rulesSettled) && !error && <p className="text-sm text-gray-600">Loading...</p>}
+            {columns && rulesSettled && (
                 <>
                     <ul ref={listRef} aria-label="Columns" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
                         {columns.map((c, i) => (
@@ -291,6 +320,7 @@ export function ColumnSettings() {
                                 onRename={rename}
                                 onMove={(id, by) => void move(id, by)}
                                 onDelete={setDeleting}
+                                usedBy={inRule.get(c.id)}
                             />
                         ))}
                     </ul>
@@ -339,6 +369,7 @@ export function ColumnSettings() {
                     others={others}
                     defaultTarget={neighbour.id}
                     onClose={() => setDeleting(null)}
+                    onInRule={(rule) => setInRule((m) => new Map(m).set(deleting.id, rule))}
                     onDeleted={() => {
                         setDeleting(null);
                         void reload();

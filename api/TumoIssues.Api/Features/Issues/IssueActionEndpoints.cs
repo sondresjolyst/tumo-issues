@@ -2,9 +2,11 @@ using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using TumoIssues.Api.Features.Board;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
 using TumoIssues.Api.Sync;
 
 namespace TumoIssues.Api.Features.Issues;
@@ -56,7 +58,8 @@ public sealed class LabelsRequestValidator : AbstractValidator<LabelsRequest>
 
 /// <summary>
 /// What the owner does to an issue. Comments, state and labels go to GitHub as the owner, and GitHub's answer is
-/// stored right away so the page shows it before the webhook arrives. The plan never leaves the app.
+/// stored right away so the page shows it before the webhook arrives, together with the rules it fires. The plan
+/// never leaves the app.
 /// </summary>
 public sealed partial class IssueActionEndpoints : IEndpoint
 {
@@ -115,7 +118,7 @@ public sealed partial class IssueActionEndpoints : IEndpoint
 
     private static async Task<IResult> CommentAsync(
         long id, CommentRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
-        ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+        RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, ILogger<IssueActionEndpoints> logger, CancellationToken ct)
     {
         if (await FindTargetAsync(db, id, ct) is not { } target)
             return Results.NotFound();
@@ -131,7 +134,7 @@ public sealed partial class IssueActionEndpoints : IEndpoint
 
         try
         {
-            await db.RetryOnUniqueViolationAsync(async () => await writer.UpsertCommentAsync(comment, id, createInbox: false, ct));
+            await StoreAsync(db, events, rules, ownerWrites, () => writer.UpsertCommentAsync(comment, id, isNew: true, ct), ct);
             var stored = await db.Comments
                 .Where(c => c.Id == comment.Id)
                 .Select(c => new CommentDto(c.Id, c.AuthorLogin, c.AuthorIsBot, c.Body, c.CreatedAt))
@@ -150,7 +153,7 @@ public sealed partial class IssueActionEndpoints : IEndpoint
 
     private static async Task<IResult> StateAsync(
         long id, StateRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
-        ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+        RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, ILogger<IssueActionEndpoints> logger, CancellationToken ct)
     {
         if (await FindTargetAsync(db, id, ct) is not { } target)
             return Results.NotFound();
@@ -163,12 +166,12 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         {
             return result;
         }
-        return await StoreAndReadAsync(issue, target, id, db, writer, logger, ct);
+        return await StoreAndReadAsync(issue, target, id, db, writer, events, rules, ownerWrites, logger, ct);
     }
 
     private static async Task<IResult> LabelsAsync(
         long id, LabelsRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
-        ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+        RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, ILogger<IssueActionEndpoints> logger, CancellationToken ct)
     {
         if (await FindTargetAsync(db, id, ct) is not { } target)
             return Results.NotFound();
@@ -181,21 +184,43 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         {
             return result;
         }
-        return await StoreAndReadAsync(issue, target, id, db, writer, logger, ct);
+        return await StoreAndReadAsync(issue, target, id, db, writer, events, rules, ownerWrites, logger, ct);
     }
 
     private static async Task<IResult> StoreAndReadAsync(
-        GhIssue issue, Target target, long id, AppDbContext db, IssueWriter writer, ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+        GhIssue issue, Target target, long id, AppDbContext db, IssueWriter writer, RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites,
+        ILogger<IssueActionEndpoints> logger, CancellationToken ct)
     {
         try
         {
-            await db.RetryOnUniqueViolationAsync(async () => await writer.UpsertIssueAsync(issue, target.RepositoryId, createInbox: false, ct));
+            await StoreAsync(db, events, rules, ownerWrites, () => writer.UpsertIssueAsync(issue, target.RepositoryId, isNew: false, ct), ct);
             return await IssueEndpoints.LoadDetailAsync(db, id, ct) is { } detail ? Results.Ok(detail) : Results.NotFound();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return await AfterLocalFailureAsync(ex, id, db, logger, detail => Results.Ok(detail), ct);
         }
+    }
+
+    /// <summary>
+    /// Stores GitHub's answer and runs the rules it fires in one transaction, then wakes the runner when they queued
+    /// GitHub writes.
+    /// </summary>
+    private static async Task StoreAsync(
+        AppDbContext db, RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, Func<Task> store, CancellationToken ct)
+    {
+        var queued = await db.RetryOnUniqueViolationAsync(async () =>
+        {
+            // What a failed try reported is gone with its rollback.
+            events.Clear();
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            await store();
+            var fired = await rules.FireAsync(ct);
+            await transaction.CommitAsync(ct);
+            return fired;
+        });
+        if (queued)
+            ownerWrites.Wake();
     }
 
     /// <summary>

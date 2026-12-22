@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
 using TumoIssues.Api.Features.Issues;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.Features.Settings;
+using TumoIssues.Api.Models;
 using TumoIssues.Api.Tests.Infrastructure;
 using Xunit;
 
@@ -17,7 +19,7 @@ public sealed class SavedReplyTests(ApiFactory factory) : IClassFixture<ApiFacto
     public async ValueTask InitializeAsync()
     {
         await _seed.ResetAsync();
-        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"SavedReplies\"", Ct));
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("DELETE FROM \"Rules\" WHERE NOT \"IsBuiltIn\"; TRUNCATE \"SavedReplies\"", Ct));
     }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
@@ -83,5 +85,25 @@ public sealed class SavedReplyTests(ApiFactory factory) : IClassFixture<ApiFacto
         Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
         Assert.Contains("body", await tooLong.Content.ReadAsStringAsync(Ct));
         Assert.Equal(HttpStatusCode.Created, atLimit.StatusCode);
+    }
+
+    [Fact]
+    public async Task Saved_reply_used_by_a_rule_cannot_be_deleted()
+    {
+        using var client = await factory.SignedInClientAsync();
+        var used = (await (await PostAsync(client, "Thanks", "Thanks for the report.")).Content.ReadFromJsonAsync<SavedReplyDto>(ReadSeed.Json, Ct))!;
+        var unused = (await (await PostAsync(client, "Later", "Looking at it later.")).Content.ReadFromJsonAsync<SavedReplyDto>(ReadSeed.Json, Ct))!;
+        var rule = new RuleRequest("Thank reporters", true, RuleTrigger.IssueOpened, null, new RuleConditionsDto([], null, [], null),
+            [new RuleActionDto(RuleActionKind.PostSavedReply, null, null, used.Id)]);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/rules", rule, ReadSeed.Json, Ct)).StatusCode);
+
+        var refused = await client.DeleteAsync($"/api/saved-replies/{used.Id}", Ct);
+        var other = await client.DeleteAsync($"/api/saved-replies/{unused.Id}", Ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        var body = (await refused.Content.ReadFromJsonAsync<Dictionary<string, string>>(ReadSeed.Json, Ct))!;
+        Assert.Equal(("savedReplyInRule", "Thank reporters"), (body["code"], body["rule"]));
+        Assert.Equal(HttpStatusCode.NoContent, other.StatusCode);
+        Assert.Equal(["Thanks"], (await ListAsync(client)).Select(r => r.Title));
     }
 }

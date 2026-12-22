@@ -17,7 +17,7 @@ public sealed class IssueEventHandler(IssueWriter writer)
             case "opened" or "edited" or "closed" or "reopened" or "labeled" or "unlabeled":
                 // Only a new issue goes to the inbox. Other actions on an issue the app has not stored yet,
                 // such as in a repository waiting for its first sync, must not fill the inbox with old issues.
-                await writer.UpsertIssueAsync(issue, repositoryId, createInbox: action == "opened", ct);
+                await writer.UpsertIssueAsync(issue, repositoryId, isNew: action == "opened", ct);
                 return true;
             case "deleted" or "transferred":
                 // The transferred issue gets a new ID in its new repository, which sends its own events.

@@ -1,7 +1,9 @@
 using Microsoft.EntityFrameworkCore;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
 
 namespace TumoIssues.Api.Sync;
 
@@ -12,6 +14,7 @@ namespace TumoIssues.Api.Sync;
 public sealed partial class CatchUpSync(
     IServiceScopeFactory scopes,
     IGitHubAppClient gitHub,
+    IOwnerWriteSignal ownerWrites,
     TimeProvider time,
     ILogger<CatchUpSync> logger)
 {
@@ -22,6 +25,9 @@ public sealed partial class CatchUpSync(
 
     /// <summary>How long a webhook delivery ID is kept. GitHub redelivers within hours, so a week is plenty.</summary>
     public static readonly TimeSpan DeliveryRetention = TimeSpan.FromDays(7);
+
+    /// <summary>How long rule runs, bulk runs and finished background writes are kept.</summary>
+    public static readonly TimeSpan RunRetention = TimeSpan.FromDays(90);
 
     /// <summary>
     /// Set when GitHub's rate limit stopped the last run. Every repository uses the same limit, so nothing is synced
@@ -34,7 +40,7 @@ public sealed partial class CatchUpSync(
     {
         var start = time.GetUtcNow();
         RateLimitedUntil = null;
-        await PruneDeliveriesAsync(start, ct);
+        await PruneAsync(start, ct);
         try
         {
             foreach (var repository in await RefreshRepositoriesAsync(ct) ?? [])
@@ -61,12 +67,17 @@ public sealed partial class CatchUpSync(
         }
     }
 
-    private async Task PruneDeliveriesAsync(DateTimeOffset now, CancellationToken ct)
+    private async Task PruneAsync(DateTimeOffset now, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var cutoff = now - DeliveryRetention;
         await db.WebhookDeliveries.Where(d => d.ReceivedAt < cutoff).ExecuteDeleteAsync(ct);
+        var runCutoff = now - RunRetention;
+        await db.RuleRuns.Where(r => r.FiredAt < runCutoff).ExecuteDeleteAsync(ct);
+        // A bulk run's writes go with it.
+        await db.BulkRuns.Where(r => r.CreatedAt < runCutoff).ExecuteDeleteAsync(ct);
+        await db.OwnerWrites.Where(w => w.FinishedAt < runCutoff).ExecuteDeleteAsync(ct);
     }
 
     /// <summary>
@@ -140,13 +151,16 @@ public sealed partial class CatchUpSync(
 
     /// <summary>
     /// Syncs issues, then comments, and moves the repository's last sync time to <paramref name="start"/> when both
-    /// finished. A first sync lists everything and creates no inbox entries. A rate limit is thrown, so the run stops.
+    /// finished. A first sync lists everything and creates no inbox entries and no rule runs. A rate limit is thrown,
+    /// so the run stops.
     /// </summary>
     private async Task SyncAsync(GhRepository repository, DateTimeOffset start, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var writer = scope.ServiceProvider.GetRequiredService<IssueWriter>();
+        var ruleEvents = scope.ServiceProvider.GetRequiredService<RuleEvents>();
+        var rules = scope.ServiceProvider.GetRequiredService<RuleEngine>();
 
         var lastSyncedAt = await db.SyncStates
             .Where(s => s.RepositoryId == repository.Id)
@@ -158,6 +172,10 @@ public sealed partial class CatchUpSync(
         // one the owner has seen in the inbox before, or one from before the first sync.
         bool IsNew(DateTimeOffset createdAt) => since is { } from && createdAt >= from;
 
+        // A first sync stores what is already there, which is not new activity for the rules.
+        var fire = since is not null;
+        Task StoreAsync(Func<Task> write) => WriteAsync(db, ruleEvents, fire ? rules : null, write, ct);
+
         try
         {
             // An issue that is new to the app but older than the window, such as one hidden as spam and shown again,
@@ -166,7 +184,7 @@ public sealed partial class CatchUpSync(
             await foreach (var issue in gitHub.ListIssuesSinceAsync(repository.FullName, since, ct))
             {
                 var unknown = since is not null && await writer.FindIssueIdAsync(repository.Id, issue.Number, ct) is null;
-                await WriteAsync(db, () => writer.UpsertIssueAsync(issue, repository.Id, IsNew(issue.CreatedAt), ct), ct);
+                await StoreAsync(() => writer.UpsertIssueAsync(issue, repository.Id, IsNew(issue.CreatedAt), ct));
                 if (unknown && issue.CreatedAt < commentsSince)
                     commentsSince = issue.CreatedAt;
             }
@@ -181,7 +199,7 @@ public sealed partial class CatchUpSync(
                     LogOrphanComment(logger, comment.Id, repository.FullName, comment.IssueNumber);
                     continue;
                 }
-                await WriteAsync(db, () => writer.UpsertCommentAsync(comment, issueId.Value, IsNew(comment.CreatedAt), ct), ct);
+                await StoreAsync(() => writer.UpsertCommentAsync(comment, issueId.Value, IsNew(comment.CreatedAt), ct));
             }
         }
         catch (GitHubUnavailableException ex) when (ex.RetryAfter is null)
@@ -209,14 +227,26 @@ public sealed partial class CatchUpSync(
         });
     }
 
-    /// <summary>Writes one item in a transaction, so an item that needs two saves is stored whole or not at all.</summary>
-    private static Task WriteAsync(AppDbContext db, Func<Task> write, CancellationToken ct) =>
-        db.RetryOnUniqueViolationAsync(async () =>
+    /// <summary>
+    /// Writes one item in a transaction, so an item that needs two saves is stored whole or not at all. The rules it
+    /// fires run in the same transaction, or nothing fires when <paramref name="rules"/> is null.
+    /// </summary>
+    private async Task WriteAsync(AppDbContext db, RuleEvents ruleEvents, RuleEngine? rules, Func<Task> write, CancellationToken ct)
+    {
+        var queued = await db.RetryOnUniqueViolationAsync(async () =>
         {
+            // What a failed try reported is gone with its rollback.
+            ruleEvents.Clear();
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
             await write();
+            var fired = rules is not null && await rules.FireAsync(ct);
+            ruleEvents.Clear();
             await transaction.CommitAsync(ct);
+            return fired;
         });
+        if (queued)
+            ownerWrites.Wake();
+    }
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "GitHub is unavailable for {What}, so the catch-up sync tries again next run: {Reason}")]
     private static partial void LogUnavailable(ILogger logger, string what, string reason);

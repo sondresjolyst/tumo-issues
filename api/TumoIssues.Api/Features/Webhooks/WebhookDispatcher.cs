@@ -1,9 +1,11 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
 using TumoIssues.Api.Sync;
 
 namespace TumoIssues.Api.Features.Webhooks;
@@ -19,7 +21,8 @@ public enum WebhookOutcome
 
 /// <summary>
 /// Applies one signed delivery. The delivery ID and every change it makes are saved in one transaction, so a
-/// redelivery changes nothing, also when it arrives while the first one is still being applied.
+/// redelivery changes nothing, also when it arrives while the first one is still being applied. The rules the
+/// delivery fires run in the same transaction.
 /// </summary>
 public sealed partial class WebhookDispatcher(
     AppDbContext db,
@@ -29,6 +32,9 @@ public sealed partial class WebhookDispatcher(
     PullRequestEventHandler pullRequests,
     LabelEventHandler labels,
     RepositoryEventHandler repositories,
+    RuleEvents ruleEvents,
+    RuleEngine rules,
+    IOwnerWriteSignal ownerWrites,
     SyncQueue syncQueue,
     TimeProvider time,
     IOptionsMonitor<OwnerOptions> owner,
@@ -50,11 +56,15 @@ public sealed partial class WebhookDispatcher(
 
         // A second try covers a catch-up sync that stored the same new issue or comment at the same moment.
         var toSync = new List<long>();
+        var queued = false;
         try
         {
             var outcome = await db.RetryOnUniqueViolationAsync(async () =>
             {
                 toSync.Clear();
+                queued = false;
+                // What a failed try reported is gone with its rollback.
+                ruleEvents.Clear();
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
                 // The delivery row is written first, so a concurrent duplicate waits on it and then fails on its key.
                 db.WebhookDeliveries.Add(new WebhookDelivery { DeliveryId = deliveryId, Event = eventName, ReceivedAt = time.GetUtcNow() });
@@ -63,6 +73,7 @@ public sealed partial class WebhookDispatcher(
                 if (!await ApplyAsync(eventName, payload, toSync, ct))
                     return WebhookOutcome.Ignored;
 
+                queued = await rules.FireAsync(ct);
                 await transaction.CommitAsync(ct);
                 return WebhookOutcome.Handled;
             }, constraint => constraint != DeliveryKey);
@@ -74,6 +85,8 @@ public sealed partial class WebhookDispatcher(
             return WebhookOutcome.Handled;
         }
 
+        if (queued)
+            ownerWrites.Wake();
         foreach (var repositoryId in toSync)
         {
             if (!syncQueue.TryEnqueue(repositoryId))

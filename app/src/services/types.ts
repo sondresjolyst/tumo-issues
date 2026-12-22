@@ -77,6 +77,15 @@ export interface IssueDetail {
     labels: IssueLabel[];
     comments: IssueComment[];
     plan: Plan | null;
+    linkedPullRequests: LinkedPullRequest[];
+}
+
+export interface LinkedPullRequest {
+    number: number;
+    title: string;
+    state: 'open' | 'merged' | 'closed';
+    htmlUrl: string;
+    authorLogin: string;
 }
 
 export interface PlanRequest {
@@ -126,6 +135,13 @@ export interface BoardCard {
     authorLogin: string;
     authorIsBot: boolean;
     rank: string;
+    /** Set only while a linked pull request is open. */
+    pullRequests?: PullRequestProgress | null;
+}
+
+export interface PullRequestProgress {
+    merged: number;
+    total: number;
 }
 
 export interface BoardLane {
@@ -176,13 +192,26 @@ export interface IssueList {
     pageSize: number;
 }
 
-export type BulkOutcome = 'Done' | 'Unchanged' | 'Failed' | 'NotAttempted';
+/** `Pending` is a GitHub write still queued or running. */
+export type BulkOutcome = 'Done' | 'Unchanged' | 'Failed' | 'NotAttempted' | 'Pending';
 
 /** What a bulk action did to one issue. The code says why it failed or was not attempted. */
 export interface BulkResult {
     issueId: number;
     outcome: BulkOutcome;
     code: string | null;
+}
+
+/**
+ * A bulk action with one result per issue in request order. `id` is the background run of a GitHub action, null for a
+ * move or triage, which are final at once. `finished` counts the results that are not pending.
+ */
+export interface BulkRun {
+    id: number | null;
+    action: string;
+    total: number;
+    finished: number;
+    results: BulkResult[];
 }
 
 export interface SavedReply {
@@ -203,4 +232,73 @@ export interface Bot {
     login: string;
     hidden: boolean;
     lastSeenAt: string;
+}
+
+/** A bulk run that still has issues to go. `finished` counts the issues that are no longer pending. */
+export interface BulkRunSummary {
+    id: number;
+    action: string;
+    label: string | null;
+    total: number;
+    finished: number;
+}
+
+export interface RunnerStatus {
+    waitingForSignIn: number;
+    activeBulkRuns: BulkRunSummary[];
+}
+
+export type RuleTrigger = 'IssueOpened' | 'CommentCreated' | 'LabelAdded' | 'PullRequestMerged';
+export type AuthorKind = 'Owner' | 'Person' | 'Bot';
+export type RuleActionKind = 'AddLabel' | 'RemoveLabel' | 'MoveToColumn' | 'Close' | 'PostSavedReply' | 'MarkTriaged';
+
+/** What an event must match. An empty list or a null value matches everything. */
+export interface RuleConditions {
+    repositoryIds: number[];
+    author: AuthorKind | null;
+    labels: string[];
+    text: string | null;
+}
+
+export interface RuleAction {
+    kind: RuleActionKind;
+    label: string | null;
+    columnId: number | null;
+    savedReplyId: number | null;
+}
+
+export interface RuleRequest {
+    name: string;
+    enabled: boolean;
+    trigger: RuleTrigger;
+    triggerLabel: string | null;
+    conditions: RuleConditions;
+    actions: RuleAction[];
+}
+
+/** A rule with the number of times it acted in the last seven days. */
+export interface Rule extends RuleRequest {
+    id: number;
+    isBuiltIn: boolean;
+    runsLast7Days: number;
+}
+
+export type RuleStepStatus = 'Queued' | 'Waiting' | 'Running' | 'Done' | 'Unchanged' | 'Failed' | 'NotAttempted';
+
+/** One action of a rule run. `valueIsComment` means `value` is the comment text, not a saved reply title. */
+export interface RuleRunStep {
+    kind: RuleActionKind;
+    value: string | null;
+    status: RuleStepStatus;
+    code: string | null;
+    valueIsComment: boolean;
+}
+
+export interface RuleRun {
+    id: number;
+    repoName: string;
+    number: number;
+    issueId: number;
+    firedAt: string;
+    steps: RuleRunStep[];
 }

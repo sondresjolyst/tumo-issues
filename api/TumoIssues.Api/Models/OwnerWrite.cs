@@ -1,0 +1,65 @@
+namespace TumoIssues.Api.Models;
+
+public enum OwnerWriteKind
+{
+    AddLabel,
+    RemoveLabel,
+    Close,
+    Comment,
+}
+
+public enum OwnerWriteStatus
+{
+    Queued,
+
+    /// <summary>The owner has no GitHub token, so the write waits for the next sign-in.</summary>
+    Waiting,
+
+    Running,
+    Done,
+
+    /// <summary>The stored issue already showed the result, so GitHub was not called.</summary>
+    Unchanged,
+
+    Failed,
+
+    /// <summary>An earlier write of the same bulk run failed in a way that stops the rest.</summary>
+    NotAttempted,
+}
+
+/// <summary>
+/// One GitHub write made as the owner in the background, for a rule run or a bulk run. Writes run one at a time in
+/// <see cref="Id"/> order. The issue has no foreign key, so a write outlives a deleted issue and fails with a code.
+/// </summary>
+public sealed class OwnerWrite
+{
+    public long Id { get; set; }
+    public OwnerWriteKind Kind { get; set; }
+    public long IssueId { get; set; }
+
+    /// <summary>The label for a label write, the comment body for a comment.</summary>
+    public string? Value { get; set; }
+
+    public OwnerWriteStatus Status { get; set; }
+    public string? Code { get; set; }
+    public long? RuleRunId { get; set; }
+    public long? BulkRunId { get; set; }
+
+    /// <summary>The order within the bulk run or the rule run.</summary>
+    public int Position { get; set; }
+
+    public int Attempts { get; set; }
+
+    /// <summary>
+    /// Set while a rule write of a label or comment runs, so the webhook that echoes it back fires no rules. The
+    /// first echo clears it.
+    /// </summary>
+    public bool EchoPending { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    /// <summary>The write is not taken before this time, such as after a rate limit.</summary>
+    public DateTimeOffset NotBefore { get; set; }
+
+    public DateTimeOffset? FinishedAt { get; set; }
+}

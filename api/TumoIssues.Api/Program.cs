@@ -9,10 +9,12 @@ using SjolystInnovation.AppKit.Auth;
 using SjolystInnovation.AppKit.GitHub;
 using SjolystInnovation.AppKit.Hosting;
 using TumoIssues.Api.Features.Board;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.Features.Webhooks;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
 using TumoIssues.Api.Sync;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -39,6 +41,12 @@ builder.Services.AddGitHubAppClient(builder.Configuration.GetSection("GitHub"));
 builder.Services.AddSingleton<SyncQueue>();
 builder.Services.AddScoped<BoardRanks>();
 builder.Services.AddScoped<IssueWriter>();
+builder.Services.AddScoped<RuleEvents>();
+builder.Services.AddScoped<CloseRule>();
+builder.Services.AddScoped<RuleEngine>();
+builder.Services.AddSingleton<OwnerWriteRunner>();
+builder.Services.AddSingleton<IOwnerWriteSignal>(sp => sp.GetRequiredService<OwnerWriteRunner>());
+builder.Services.AddHostedService<OwnerWriteService>();
 builder.Services.AddOptions<SyncOptions>()
     .Bind(builder.Configuration.GetSection("Sync"))
     .Validate(o => o.Interval > TimeSpan.Zero, "Sync:Interval must be longer than zero.")
@@ -81,6 +89,8 @@ var app = builder.Build();
 owner = app.Services.GetRequiredService<IOptionsMonitor<OwnerOptions>>();
 
 await app.Services.MigrateAppKitDatabaseAsync<AppDbContext>(app.Configuration);
+await using (var scope = app.Services.CreateAsyncScope())
+    await PullRequestLinks.RebuildAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), CancellationToken.None);
 
 app.UseAppKitForwardedHeaders();
 app.UseExceptionHandler();
@@ -102,7 +112,8 @@ app.MapAppKitAuth<User, AppDbContext>(configure: o =>
         o.IsActive = IsActive;
         o.PasswordSignIn = false;
     })
-    .MapAppKitExternalSignIn<User, AppDbContext>();
+    .MapAppKitExternalSignIn<User, AppDbContext>()
+    .AddEndpointFilter<SignInWakeFilter>();
 app.MapAppKitHealthChecks();
 
 await app.RunAsync();

@@ -8,8 +8,10 @@ import type { BoardColumn } from '@/services/types';
 export interface BulkBarProps {
     /** How many issues are selected. */
     selected: number;
-    /** True while an action runs. */
+    /** True while an action is being sent. */
     running: boolean;
+    /** The progress of the page's GitHub run while it is unfinished, such as "Closing: 12 of 44". */
+    progress: string | null;
     /** The labels that can be added: every label of the selected issues' repos. */
     addLabels: string[];
     addLabelsLoading: boolean;
@@ -148,6 +150,7 @@ function PickMenu({ label, noun, options, loading = false, disabled, describedBy
 export function BulkBar({
     selected,
     running,
+    progress,
     addLabels,
     addLabelsLoading,
     removeLabels,
@@ -158,19 +161,37 @@ export function BulkBar({
 }: BulkBarProps) {
     const noneId = useId();
     const signInId = useId();
+    const busyId = useId();
     const none = selected === 0;
     const localDisabled = none || running;
-    const githubDisabled = localDisabled || githubSignInNeeded;
+    // One GitHub run at a time from this page. Moves and triage never wait on GitHub.
+    const githubDisabled = localDisabled || githubSignInNeeded || progress !== null;
     const localReason = none ? noneId : undefined;
-    const githubReason = none ? noneId : githubSignInNeeded ? signInId : undefined;
+    const githubReason = none ? noneId : githubSignInNeeded ? signInId : progress !== null ? busyId : undefined;
     const labelOptions = (names: string[]) => names.map((name) => ({ key: name, label: name }));
+    // "Adding label customer: 12 of 44" splits before ": 12 of 44", the part that never shortens.
+    const cut = progress?.lastIndexOf(': ') ?? -1;
+    const progressWhat = progress !== null && cut >= 0 ? progress.slice(0, cut) : progress;
+    const progressCount = progress !== null && cut >= 0 ? progress.slice(cut) : '';
 
     return (
         <div className="flex flex-col gap-2">
-            {/* On its own line, so a longer or shorter status never moves the buttons. */}
-            <p className="text-[13px] text-gray-600">
-                <span id={noneId}>{none ? 'Select issues to act on them' : `${selected} selected`}</span>
-                {running && ' · Working...'}
+            {/* On its own single line, so a longer or shorter status never moves the buttons. A long label name shortens, the count stays whole. */}
+            <p className="flex min-w-0 text-[13px] whitespace-pre text-gray-600" title={progress ?? undefined}>
+                <span id={noneId} className="shrink-0">
+                    {none ? 'Select issues to act on them' : `${selected} selected`}
+                </span>
+                {running && <span className="shrink-0"> · Working...</span>}
+                {progress !== null && (
+                    <>
+                        <span className="shrink-0"> · </span>
+                        <span className="min-w-0 truncate">{progressWhat}</span>
+                        <span className="shrink-0">{progressCount}</span>
+                    </>
+                )}
+                <span id={busyId} hidden>
+                    A bulk action is running
+                </span>
             </p>
             <div className="flex flex-wrap items-center gap-2">
                 <PickMenu

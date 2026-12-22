@@ -13,19 +13,35 @@ describe('Sidebar', () => {
         pathname = '/';
     });
 
-    it('disables future pages with a reason', () => {
+    it('links the main pages', () => {
         render(<Sidebar {...base} />);
-        const item = screen.getByText('Rules').closest('[aria-disabled]');
-        expect(item).not.toBeNull();
-        expect(item).toHaveAttribute('aria-disabled', 'true');
-        expect(item).not.toHaveAttribute('href');
-        expect(item).toHaveAttribute('tabindex', '0');
-        expect(item).toHaveAccessibleDescription('Coming soon');
         expect(screen.getByRole('link', { name: /Inbox/ })).toHaveAttribute('href', '/');
         expect(screen.getByRole('link', { name: 'Board' })).toHaveAttribute('href', '/board');
         expect(screen.getByRole('link', { name: 'Repos' })).toHaveAttribute('href', '/repos');
         expect(screen.getByRole('link', { name: 'Labels' })).toHaveAttribute('href', '/labels');
         expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
+    });
+
+    it('sidebar links rules and shows the waiting count', () => {
+        const { rerender } = render(<Sidebar {...base} />);
+        const link = screen.getByRole('link', { name: 'Rules' });
+        expect(link).toHaveAttribute('href', '/rules');
+        expect(screen.queryByText(/rule actions waiting/)).toBeNull();
+        rerender(<Sidebar {...base} waitingRuleActions={3} />);
+        expect(screen.getByRole('link', { name: /Rules/ })).toHaveAttribute('href', '/rules');
+        expect(screen.getByText('3 rule actions waiting')).toBeInTheDocument();
+    });
+
+    it('sidebar shows bulk progress', () => {
+        const runs = [
+            { id: 1, action: 'addLabel', label: 'customer', total: 44, finished: 12 },
+            { id: 2, action: 'removeLabel', label: 'bug', total: 9, finished: 3 },
+            { id: 3, action: 'close', label: null, total: 44, finished: 12 },
+        ];
+        render(<Sidebar {...base} bulkRuns={runs} />);
+        expect(screen.getByText('Adding label customer: 12 of 44')).toBeInTheDocument();
+        expect(screen.getByText('Removing label bug: 3 of 9')).toBeInTheDocument();
+        expect(screen.getByText('Closing: 12 of 44')).toBeInTheDocument();
     });
 
     it('search goes to the issue list with the text', async () => {

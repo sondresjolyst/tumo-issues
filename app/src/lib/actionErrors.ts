@@ -11,6 +11,11 @@ const messages: Record<string, string> = {
     githubRejected: 'GitHub rejected the change.',
     issueGone: 'This issue is gone.',
     planConflict: 'Could not save the plan. Try again.',
+    ruleBuiltIn: 'Built-in rules cannot be changed.',
+    columnGone: 'The column is gone.',
+    savedReplyGone: 'The saved reply is gone.',
+    interrupted: 'The app restarted before it ran.',
+    ruleOff: 'The rule was switched off before it ran.',
 };
 
 export const errorCode = (err: unknown): string | undefined => apiErrorCode(err);
