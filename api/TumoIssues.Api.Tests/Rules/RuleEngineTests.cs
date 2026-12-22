@@ -384,6 +384,43 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
         Assert.Equal([(IssueIdOf(1), "shipped"), (IssueIdOf(2), "shipped")], writes.Select(w => (w.IssueId, w.Value)));
     }
 
+    /// <summary>
+    /// A rule write of the label failed in a way GitHub may still have taken, so it keeps its echo flag. An agent then
+    /// adds the same label, and its webhook comes while the agent's write runs or shortly after it ended.
+    /// </summary>
+    [Theory]
+    [InlineData(OwnerWriteStatus.Running)]
+    [InlineData(OwnerWriteStatus.Done)]
+    public async Task Agent_label_webhook_is_no_echo_of_a_failed_rule_write(OwnerWriteStatus agentStatus)
+    {
+        var rule = await AddRuleAsync(RuleTrigger.LabelAdded, null, "customer", MarkTriaged);
+        await IssueEventAsync("opened", p => p["issue"]!["labels"] = Labels());
+        var now = DateTimeOffset.UtcNow;
+        await QueryAsync(db =>
+        {
+            db.OwnerWrites.Add(new OwnerWrite
+            {
+                Kind = OwnerWriteKind.AddLabel, IssueId = IssueId, Value = "customer", Status = OwnerWriteStatus.Failed, Origin = OwnerWriteOrigin.Rule,
+                Code = GitHubErrors.Unavailable, EchoPending = true, CreatedAt = now, NotBefore = now, FinishedAt = now,
+            });
+            db.OwnerWrites.Add(new OwnerWrite
+            {
+                Kind = OwnerWriteKind.AddLabel, IssueId = IssueId, Value = "Customer", Status = agentStatus, Origin = OwnerWriteOrigin.Agent,
+                CreatedAt = now, NotBefore = now, FinishedAt = agentStatus == OwnerWriteStatus.Done ? now : null,
+            });
+            return db.SaveChangesAsync(Ct);
+        });
+
+        await IssueEventAsync("labeled", p =>
+        {
+            p["issue"]!["labels"] = Labels("customer");
+            p["issue"]!["updated_at"] = "2026-12-20T09:11:00Z";
+        });
+
+        Assert.Equal([rule.Id], (await RunsAsync()).Select(r => r.RuleId));
+        Assert.True((await WritesAsync()).Single(w => w.Origin == OwnerWriteOrigin.Rule).EchoPending);
+    }
+
     [Fact]
     public async Task Echoed_rule_label_does_not_fire_rules()
     {

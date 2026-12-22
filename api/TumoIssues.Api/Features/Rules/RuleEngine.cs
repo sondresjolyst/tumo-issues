@@ -93,11 +93,16 @@ public sealed class RuleEngine(
         }
 
         var since = now - EchoWindow;
-        var pending = await db.OwnerWrites
-            .Where(w => w.IssueId == e.IssueId && w.Kind == kind && w.Origin == OwnerWriteOrigin.Rule && w.EchoPending && (w.Status == OwnerWriteStatus.Running || w.FinishedAt >= since))
+        var recent = await db.OwnerWrites
+            .Where(w => w.IssueId == e.IssueId && w.Kind == kind && (w.Status == OwnerWriteStatus.Running || w.FinishedAt >= since)
+                && (w.Origin != OwnerWriteOrigin.Rule || w.EchoPending))
             .OrderBy(w => w.Id)
             .ToListAsync(ct);
-        if (pending.FirstOrDefault(w => same(w.Value)) is not { } echo)
+        // The same change by the owner's bulk action or an agent, running or just ended, is theirs, even when its
+        // webhook comes before their answer is stored.
+        if (recent.Any(w => w.Origin != OwnerWriteOrigin.Rule && same(w.Value)))
+            return false;
+        if (recent.FirstOrDefault(w => w.Origin == OwnerWriteOrigin.Rule && same(w.Value)) is not { } echo)
             return false;
         echo.EchoPending = false;
         return true;
