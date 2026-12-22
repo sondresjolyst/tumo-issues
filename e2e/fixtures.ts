@@ -32,6 +32,14 @@ export const test = base.extend<{ guard: Guard }>({
                 if (!allowed.some((p) => p.test(text))) problems.push(`console error: ${text}`);
             });
             page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
+            // The fake owner's id belongs to a real GitHub account, so its avatar is a stand-in that needs no network.
+            // The browser still checks the Content-Security-Policy before the route answers.
+            await page.route('https://avatars.githubusercontent.com/**', (route) =>
+                route.fulfill({
+                    contentType: 'image/svg+xml',
+                    body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#9ca3af"/></svg>',
+                }),
+            );
             await use({ allow: (pattern) => allowed.push(pattern) });
             expect(problems, 'console errors, page errors and CSP violations').toEqual([]);
         },

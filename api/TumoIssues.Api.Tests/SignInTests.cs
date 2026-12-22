@@ -93,6 +93,16 @@ public sealed class SignInTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Me_gives_the_github_avatar_of_the_signed_in_user()
+    {
+        using var client = await _factory.SignedInClientAsync();
+
+        var me = await client.GetFromJsonAsync<MeDto>(new Uri("/api/me", UriKind.Relative), TestContext.Current.CancellationToken);
+
+        Assert.Equal($"https://avatars.githubusercontent.com/u/{FakeGitHub.Owner.Id}?s=64", me?.AvatarUrl);
+    }
+
+    [Fact]
     public async Task Api_routes_need_a_signed_in_user()
     {
         using var anonymous = _factory.CreateClient();

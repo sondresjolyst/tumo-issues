@@ -1,8 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Alert } from '@sjolystinnovation/app-kit/ui';
 import { HeadingAside } from '@/components/HeadingAside';
+import { parseRepoSort, repoSortQuery, type RepoSort } from '@/lib/repoSort';
 import { useStaleOnError } from '@/lib/useStaleOnError';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { getRepos, getStatus } from '@/services/repos';
@@ -22,7 +24,21 @@ function Total({ label, value, tone = '' }: { label: string; value: number; tone
     );
 }
 
+/** The repos with their counts. The table sort lives in the URL, so a reload keeps it. */
 export function ReposView() {
+    const params = useSearchParams();
+    const router = useRouter();
+    const pathname = usePathname();
+    const paramsKey = params.toString();
+    const sort = useMemo(() => parseRepoSort(new URLSearchParams(paramsKey)), [paramsKey]);
+    const setSort = (next: RepoSort) => {
+        const query = new URLSearchParams(paramsKey);
+        query.delete('sort');
+        query.delete('dir');
+        for (const [k, v] of new URLSearchParams(repoSortQuery(next))) query.set(k, v);
+        const qs = query.toString();
+        router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    };
     const [data, setData] = useState<{
         list: RepoList;
         status: SyncStatusDto;
@@ -93,7 +109,7 @@ export function ReposView() {
                         <Total label="Waiting on your reply" value={data.list.totals.waitingOnReply} tone="text-amber-700" />
                         <Total label="Repos" value={data.list.totals.repos} />
                     </div>
-                    <RepoTable rows={data.list.rows} now={now} />
+                    <RepoTable rows={data.list.rows} now={now} sort={sort} onSort={setSort} />
                 </>
             )}
         </div>

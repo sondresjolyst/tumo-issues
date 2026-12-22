@@ -9,6 +9,7 @@ import type { BulkRunSummary } from '@/services/types';
 export interface SidebarProps {
     untriagedCount: number;
     login: string;
+    avatarUrl?: string;
     monitorUrl?: string;
     waitingRuleActions?: number;
     bulkRuns?: BulkRunSummary[];
@@ -18,6 +19,33 @@ export interface SidebarProps {
 const itemClass = 'flex items-center justify-between rounded-lg px-3 py-2.5 text-sm';
 const idleClass = `${itemClass} text-gray-700 hover:bg-gray-50`;
 const currentClass = `${itemClass} bg-blue-50 font-semibold text-blue-700`;
+
+/** The GitHub avatar at a fixed size, or the login's initials when there is no avatar or it fails to load. */
+function Avatar({ login, avatarUrl }: { login: string; avatarUrl?: string }) {
+    const [failedUrl, setFailedUrl] = useState<string>();
+    if (avatarUrl && avatarUrl !== failedUrl) {
+        return (
+            // The avatar comes straight from GitHub at the size it is shown, so next/image adds nothing.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+                src={avatarUrl}
+                alt=""
+                width={32}
+                height={32}
+                onError={() => setFailedUrl(avatarUrl)}
+                className="size-8 shrink-0 rounded-full bg-blue-100"
+            />
+        );
+    }
+    return (
+        <div
+            aria-hidden="true"
+            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[13px] font-semibold text-blue-900"
+        >
+            {login.slice(0, 2).toUpperCase()}
+        </div>
+    );
+}
 
 /** A search over every issue, which opens the issue list for the text. */
 function IssueSearch() {
@@ -45,7 +73,7 @@ function IssueSearch() {
     );
 }
 
-export function Sidebar({ untriagedCount, login, monitorUrl, waitingRuleActions = 0, bulkRuns = [], onSignOut }: SidebarProps) {
+export function Sidebar({ untriagedCount, login, avatarUrl, monitorUrl, waitingRuleActions = 0, bulkRuns = [], onSignOut }: SidebarProps) {
     const pathname = usePathname();
     const isCurrent = (href: string) => (href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`));
     const linkProps = (href: string) => ({
@@ -100,12 +128,7 @@ export function Sidebar({ untriagedCount, login, monitorUrl, waitingRuleActions 
             </div>
             <div className="flex flex-col gap-1 pl-2 text-sm text-gray-700">
                 <div className="flex min-w-0 items-center gap-2">
-                    <div
-                        aria-hidden="true"
-                        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-blue-100 text-[13px] font-semibold text-blue-900"
-                    >
-                        {login.slice(0, 2).toUpperCase()}
-                    </div>
+                    <Avatar login={login} avatarUrl={avatarUrl} />
                     <span className="truncate" title={login}>
                         {login}
                     </span>

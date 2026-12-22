@@ -6,10 +6,10 @@ using TumoIssues.Api.Models;
 
 namespace TumoIssues.Api.Features.Profile;
 
-public sealed record MeDto(string Login);
+public sealed record MeDto(string Login, string AvatarUrl);
 
 /// <summary>
-/// The signed-in user's GitHub login. The session only carries the account's user name, which is the email address.
+/// The signed-in user's GitHub login and avatar. The session only carries the account's user name, which is the email address.
 /// </summary>
 public sealed class MeEndpoints : IEndpoint
 {
@@ -18,10 +18,12 @@ public sealed class MeEndpoints : IEndpoint
     private static async Task<IResult> GetAsync(ClaimsPrincipal principal, AppDbContext db, CancellationToken ct)
     {
         var userId = principal.GetUserId();
-        var login = await db.Users
+        var user = await db.Users
             .Where(u => u.Id == userId)
-            .Select(u => u.GitHubLogin)
+            .Select(u => new { u.GitHubLogin, u.GitHubId })
             .SingleOrDefaultAsync(ct);
-        return login is null ? Results.NotFound() : Results.Ok(new MeDto(login));
+        return user is null
+            ? Results.NotFound()
+            : Results.Ok(new MeDto(user.GitHubLogin, $"https://avatars.githubusercontent.com/u/{user.GitHubId}?s=64"));
     }
 }

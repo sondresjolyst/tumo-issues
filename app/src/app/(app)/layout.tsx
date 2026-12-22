@@ -19,7 +19,7 @@ function Shell({ children }: { children: React.ReactNode }) {
 
 function ShellLayout({ enabled, children }: { enabled: boolean; children: React.ReactNode }) {
     const { count, refresh } = useUntriagedCount(enabled);
-    const login = useGitHubLogin(enabled);
+    const { login, avatarUrl } = useGitHubLogin(enabled);
     const { status } = useRunnerStatus();
 
     return (
@@ -27,6 +27,7 @@ function ShellLayout({ enabled, children }: { enabled: boolean; children: React.
             <Sidebar
                 untriagedCount={count}
                 login={login}
+                avatarUrl={avatarUrl || undefined}
                 waitingRuleActions={status?.waitingForSignIn ?? 0}
                 bulkRuns={status?.activeBulkRuns ?? []}
                 monitorUrl={process.env.NEXT_PUBLIC_MONITOR_URL}

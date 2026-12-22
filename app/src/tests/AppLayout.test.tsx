@@ -11,7 +11,7 @@ vi.mock('@sjolystinnovation/app-kit/session/react', () => ({
     SessionExpiryGuard: () => null,
 }));
 vi.mock('@/services/api', () => ({ getUntriagedCount: vi.fn().mockResolvedValue(0) }));
-vi.mock('@/services/me', () => ({ getMe: vi.fn().mockResolvedValue({ login: 'owner' }) }));
+vi.mock('@/services/me', () => ({ getMe: vi.fn().mockResolvedValue({ login: 'owner', avatarUrl: 'https://avatars.githubusercontent.com/u/1001?s=64' }) }));
 
 describe('AppLayout', () => {
     it('shows the GitHub login in the sidebar, not the email the session carries', async () => {
@@ -23,5 +23,16 @@ describe('AppLayout', () => {
         const sidebar = screen.getByRole('navigation', { name: 'Main' });
         expect(await screen.findByText('owner')).toBeInTheDocument();
         expect(sidebar).not.toHaveTextContent('owner@example.com');
+    });
+
+    it('shows the GitHub avatar from the account in the sidebar', async () => {
+        render(
+            <AppLayout>
+                <p>Page</p>
+            </AppLayout>,
+        );
+        const sidebar = screen.getByRole('navigation', { name: 'Main' });
+        await screen.findByText('owner');
+        expect(sidebar.querySelector('img')).toHaveAttribute('src', 'https://avatars.githubusercontent.com/u/1001?s=64');
     });
 });
