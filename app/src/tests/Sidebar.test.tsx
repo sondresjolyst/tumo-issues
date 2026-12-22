@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Sidebar } from '@/components/Sidebar';
 
@@ -72,5 +72,27 @@ describe('Sidebar', () => {
         expect(screen.getByRole('link', { name: /Inbox/ })).toHaveTextContent('7');
         rerender(<Sidebar {...base} untriagedCount={0} />);
         expect(screen.getByRole('link', { name: /Inbox/ })).not.toHaveTextContent('0');
+    });
+
+    it('shows the GitHub avatar in place of the initials', () => {
+        const { container } = render(<Sidebar {...base} avatarUrl="https://avatars.githubusercontent.com/u/1001?s=64" />);
+        const avatar = container.querySelector('img');
+        expect(avatar).toHaveAttribute('src', 'https://avatars.githubusercontent.com/u/1001?s=64');
+        expect(avatar).toHaveAttribute('width', '32');
+        expect(avatar).toHaveAttribute('height', '32');
+        expect(screen.queryByText('SO')).toBeNull();
+    });
+
+    it('falls back to the initials when the avatar fails to load', () => {
+        const { container } = render(<Sidebar {...base} avatarUrl="https://avatars.githubusercontent.com/u/1001?s=64" />);
+        fireEvent.error(container.querySelector('img')!);
+        expect(container.querySelector('img')).toBeNull();
+        expect(screen.getByText('SO')).toBeInTheDocument();
+    });
+
+    it('shows the initials when there is no avatar', () => {
+        const { container } = render(<Sidebar {...base} />);
+        expect(container.querySelector('img')).toBeNull();
+        expect(screen.getByText('SO')).toBeInTheDocument();
     });
 });

@@ -1,22 +1,22 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { getMe } from '@/services/me';
+import { getMe, type Me } from '@/services/me';
 
-/** The signed-in user's GitHub login, empty until it has loaded. */
-export function useGitHubLogin(enabled: boolean): string {
-    const [login, setLogin] = useState('');
+/** The signed-in user's GitHub login and avatar, empty until they have loaded. */
+export function useGitHubLogin(enabled: boolean): Me {
+    const [me, setMe] = useState<Me>({ login: '', avatarUrl: '' });
 
     useEffect(() => {
         if (!enabled) return;
         let active = true;
         getMe()
-            .then((me) => active && setLogin(me.login))
+            .then((loaded) => active && setMe(loaded))
             .catch(() => {});
         return () => {
             active = false;
         };
     }, [enabled]);
 
-    return login;
+    return me;
 }
