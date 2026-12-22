@@ -102,8 +102,9 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
             {
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 var owner = scope.ServiceProvider.GetRequiredService<IOptionsMonitor<OwnerOptions>>().CurrentValue;
-                if (await OwnerAccount.FindUserIdAsync(db, owner, ct) is not { } userId
-                    || await scope.ServiceProvider.GetRequiredService<IGitHubUserTokens>().GetAccessTokenAsync(userId, ct) is null)
+                var tokens = scope.ServiceProvider.GetRequiredService<IGitHubUserTokens>();
+                if (await OwnerAccount.FindUserIdAsync(db, owner, tokens, ct) is not { } userId
+                    || await tokens.GetAccessTokenAsync(userId, ct) is null)
                     return;
             }
 
@@ -253,7 +254,8 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
             }
 
             var owner = services.GetRequiredService<IOptionsMonitor<OwnerOptions>>().CurrentValue;
-            services.GetRequiredService<ActingUser>().Override = await OwnerAccount.FindUserIdAsync(db, owner, ct);
+            services.GetRequiredService<ActingUser>().Override =
+                await OwnerAccount.FindUserIdAsync(db, owner, services.GetRequiredService<IGitHubUserTokens>(), ct);
             var github = services.GetRequiredService<IGitHubUserClient>();
             Answer? answer;
             try

@@ -155,6 +155,30 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     }
 
     [Fact]
+    public async Task Writes_use_the_first_allowed_account_that_has_a_token()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"));
+        // An account allowed before the owner's own signed in once, and its GitHub token is gone.
+        var other = new User { UserName = "stranger", GitHubId = FakeGitHub.Stranger.Id, GitHubLogin = FakeGitHub.Stranger.Login };
+        await _seed.SaveAsync(db => db.Users.Add(other));
+        try
+        {
+            await using var restarted = factory.StartAgain(allowedUserIds: [FakeGitHub.Stranger.Id, FakeGitHub.Owner.Id]);
+
+            Assert.Equal(1, await restarted.DrainAsync());
+
+            Assert.Equal([OwnerAuthorization], RepoRequests().Select(r => r.Authorization));
+            Assert.Equal(OwnerWriteStatus.Done, Assert.Single(await WritesAsync()).Status);
+        }
+        finally
+        {
+            await _seed.WithDbAsync(db => db.Users.Where(u => u.Id == other.Id).ExecuteDeleteAsync(Ct));
+        }
+    }
+
+    [Fact]
     public async Task Tick_requeues_waiting_rows_when_a_token_is_back()
     {
         var issue = SeedIssue(1, i => i.Labels = [new IssueLabel { Name = "z", Color = "ededed" }]);
