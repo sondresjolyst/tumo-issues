@@ -302,3 +302,18 @@ export interface RuleRun {
     firedAt: string;
     steps: RuleRunStep[];
 }
+
+/** The address of the MCP server and its name, as the connections API reports them. */
+export interface McpServer {
+    resourceUrl: string;
+    name: string;
+}
+
+/** An AI client the owner has connected to the MCP server. */
+export interface McpConnection {
+    id: string;
+    clientName: string;
+    clientHost: string;
+    createdAt: string;
+    lastUsedAt: string | null;
+}

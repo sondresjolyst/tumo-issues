@@ -1,0 +1,117 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { Alert, ConfirmDialog } from '@sjolystinnovation/app-kit/ui';
+import { actionErrorText } from '@/lib/actionErrors';
+import { ageAgo } from '@/lib/time';
+import { getMcpConnections, getMcpServer, removeMcpConnection } from '@/services/mcp';
+import type { McpConnection, McpServer } from '@/services/types';
+import { smallButtonClass } from './classes';
+
+const codeClass = 'min-w-0 flex-[1_1_240px] rounded-lg bg-gray-100 px-3 py-2 font-mono text-sm wrap-anywhere text-gray-900 select-all';
+
+/** The address to add to an AI client and the clients that are connected, each with a Remove button. */
+export function McpSettings() {
+    const [server, setServer] = useState<McpServer | null>(null);
+    const [connections, setConnections] = useState<McpConnection[] | null>(null);
+    const [error, setError] = useState<string | null>(null);
+    const [copied, setCopied] = useState<'done' | 'failed' | null>(null);
+    const [removing, setRemoving] = useState<McpConnection | null>(null);
+    const [removeBusy, setRemoveBusy] = useState(false);
+    const [removeError, setRemoveError] = useState<string | null>(null);
+
+    useEffect(() => {
+        let active = true;
+        Promise.all([getMcpServer(), getMcpConnections()]).then(
+            ([s, list]) => {
+                if (!active) return;
+                setServer(s);
+                setConnections(list);
+            },
+            (err: unknown) => active && setError(err instanceof Error ? err.message : 'Could not load the AI connections.'),
+        );
+        return () => {
+            active = false;
+        };
+    }, []);
+
+    const copy = async () => {
+        try {
+            await navigator.clipboard.writeText(server?.resourceUrl ?? '');
+            setCopied('done');
+        } catch {
+            setCopied('failed');
+        }
+    };
+
+    const confirmRemove = async () => {
+        if (!removing) return;
+        setRemoveBusy(true);
+        setRemoveError(null);
+        try {
+            await removeMcpConnection(removing.id);
+            setConnections((list) => list?.filter((c) => c.id !== removing.id) ?? null);
+            setRemoving(null);
+        } catch (err) {
+            setRemoveError(actionErrorText(err, 'Could not remove the connection.'));
+        } finally {
+            setRemoveBusy(false);
+        }
+    };
+
+    return (
+        <section aria-labelledby="settings-ai" className="flex flex-col gap-3">
+            <h2 id="settings-ai" className="text-lg font-semibold">
+                AI connections
+            </h2>
+            {error && <Alert variant="error">{error}</Alert>}
+            {!server && !error && <p className="text-sm text-gray-600">Loading...</p>}
+            {server && (
+                <div className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3">
+                    <p className="text-sm text-gray-700">Add this address to an AI client to let it work with your issues.</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <code className={codeClass}>{server.resourceUrl}</code>
+                        <button type="button" className={`${smallButtonClass} min-w-20`} onClick={() => void copy()}>
+                            {copied === 'done' ? 'Copied' : 'Copy'}
+                        </button>
+                    </div>
+                    {copied === 'failed' && <p className="text-xs text-gray-600">Could not copy. Select the address instead.</p>}
+                    <p className="text-sm text-gray-700">Claude Code:</p>
+                    <code className={codeClass}>{`claude mcp add --transport http tumo-issues ${server.resourceUrl}`}</code>
+                </div>
+            )}
+            {connections && connections.length === 0 && (
+                <p className="rounded-xl border border-gray-200 bg-white px-4 py-6 text-sm text-gray-600">No AI clients are connected.</p>
+            )}
+            {connections && connections.length > 0 && (
+                <ul aria-label="AI clients" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+                    {connections.map((c) => (
+                        <li key={c.id} aria-label={c.clientName} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3 last:border-b-0">
+                            <div className="min-w-0 flex-[1_1_200px] text-sm text-gray-900">
+                                {c.clientName} · {c.clientHost} · connected {ageAgo(c.createdAt)} · {c.lastUsedAt ? `last used ${ageAgo(c.lastUsedAt)}` : 'not used yet'}
+                            </div>
+                            <button type="button" className={smallButtonClass} onClick={() => setRemoving(c)}>
+                                Remove
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            )}
+            {removing && (
+                <ConfirmDialog
+                    title={`Remove ${removing.clientName}?`}
+                    message="It loses access at once."
+                    confirmLabel="Remove"
+                    busy={removeBusy}
+                    onConfirm={() => void confirmRemove()}
+                    onClose={() => {
+                        setRemoving(null);
+                        setRemoveError(null);
+                    }}
+                >
+                    {removeError && <Alert variant="error">{removeError}</Alert>}
+                </ConfirmDialog>
+            )}
+        </section>
+    );
+}
