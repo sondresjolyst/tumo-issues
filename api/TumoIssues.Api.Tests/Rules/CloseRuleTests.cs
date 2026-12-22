@@ -5,10 +5,14 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using SjolystInnovation.AppKit.GitHub;
 using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
 using TumoIssues.Api.Sync;
 using TumoIssues.Api.Tests.Fakes;
 using TumoIssues.Api.Tests.Infrastructure;
@@ -271,6 +275,53 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
 
         Assert.Single(await RunsAsync());
         Assert.Equal(2, (await WritesAsync()).Count);
+    }
+
+    private sealed class BrokenTokens : IGitHubUserTokens
+    {
+        public Task<string?> GetAccessTokenAsync(string userId, CancellationToken ct) =>
+            throw new InvalidOperationException("The database went away.");
+
+        public Task RemoveTokensAsync(string userId, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Close_waits_for_a_comment_that_is_tried_again()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        factory.Clock.Now = now;
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        MapCommentAndClose();
+
+        // The comment breaks before any request leaves, so it is tried again after the usual wait.
+        await using (var broken = factory.WithWebHostBuilder(b => b.ConfigureServices(s => s.AddScoped<IGitHubUserTokens, BrokenTokens>())))
+            await Assert.ThrowsAnyAsync<Exception>(() => broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct));
+        Assert.Equal(0, await factory.DrainAsync());
+        Assert.Empty(RepoWrites());
+        Assert.Equal([OwnerWriteStatus.Queued, OwnerWriteStatus.Queued], (await WritesAsync()).Select(w => w.Status));
+
+        factory.Clock.Now = now + OwnerWriteRunner.RetryWait;
+        Assert.Equal(2, await factory.DrainAsync());
+
+        Assert.Equal([(HttpMethod.Post, $"{IssuePath}/comments"), (HttpMethod.Patch, IssuePath)], RepoWrites().Select(r => (r.Method, r.Path)));
+        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
+    }
+
+    [Fact]
+    public async Task Close_runs_after_its_comment_failed()
+    {
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        MapCommentAndClose();
+        factory.GitHub.Map(HttpMethod.Post, $"{IssuePath}/comments", _ => FakeGitHub.Json(new { message = "Forbidden" }, HttpStatusCode.Forbidden));
+
+        await factory.DrainAsync();
+
+        Assert.Equal([OwnerWriteStatus.Failed, OwnerWriteStatus.Done], (await WritesAsync()).Select(w => w.Status));
+        Assert.Equal(IssueState.Closed, await QueryAsync(db => db.Issues.Where(i => i.Id == IssueId).Select(i => i.State).SingleAsync(Ct)));
     }
 
     [Fact]
