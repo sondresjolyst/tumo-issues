@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222083346_OwnerWrites";
+    public override string LastMigrationId => "20261222093849_BulkRuns";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -269,6 +269,34 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                         Position = 3,
                         Role = "Done"
                     });
+            });
+
+        modelBuilder.Entity("TumoIssues.Api.Models.BulkRun", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Action")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Label")
+                    .HasColumnType("text");
+
+                b.Property<int>("Total")
+                    .HasColumnType("integer");
+
+                b.HasKey("Id");
+
+                b.HasIndex("CreatedAt");
+
+                b.ToTable("BulkRuns");
             });
 
         modelBuilder.Entity("TumoIssues.Api.Models.Comment", b =>
@@ -995,6 +1023,14 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasForeignKey("RepositoryId")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
+            });
+
+        modelBuilder.Entity("TumoIssues.Api.Models.OwnerWrite", b =>
+            {
+                b.HasOne("TumoIssues.Api.Models.BulkRun", null)
+                    .WithMany()
+                    .HasForeignKey("BulkRunId")
+                    .OnDelete(DeleteBehavior.Cascade);
             });
 
         modelBuilder.Entity("TumoIssues.Api.Models.PlanItem", b =>

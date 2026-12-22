@@ -22,13 +22,17 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
     private static readonly HttpMethod Patch = new("PATCH");
     private static readonly DateTimeOffset T0 = ReadSeed.T0;
     private static readonly Repository Repo = ReadSeed.Repo(860001, "repo-a");
-    private static readonly IReadOnlyList<string> Ranks = RankKeys.Sequence(4);
 
     private readonly ReadSeed _seed = new(factory);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    public async ValueTask InitializeAsync() => await _seed.ResetAsync();
+    public async ValueTask InitializeAsync()
+    {
+        await _seed.ResetAsync();
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync(
+            "TRUNCATE \"RuleRuns\", \"OwnerWrites\", \"BulkRuns\" CASCADE; DELETE FROM \"Rules\" WHERE NOT \"IsBuiltIn\"", Ct));
+    }
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
@@ -40,11 +44,12 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
     private Task SeedAsync(params Issue[] issues)
     {
         factory.GitHub.Issues[Repo.FullName] = [.. issues.Select(i => GitHubIssue(i, "open", T0.AddDays(-10)))];
+        var ranks = RankKeys.Sequence(issues.Length);
         return _seed.SaveAsync(db =>
         {
             db.Repositories.Add(Repo);
             db.Issues.AddRange(issues);
-            db.PlanItems.AddRange(issues.Select((i, n) => new PlanItem { IssueId = i.Id, ColumnId = InboxId, Rank = Ranks[n] }));
+            db.PlanItems.AddRange(issues.Select((i, n) => new PlanItem { IssueId = i.Id, ColumnId = InboxId, Rank = ranks[n] }));
         });
     }
 
@@ -65,12 +70,54 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
             return response;
         });
 
-    private async Task<BulkResultDto[]> BulkAsync(object body)
+    /// <summary>GitHub closes any of the issues. <paramref name="before"/> runs first on each close.</summary>
+    private void MapCloseAll(Issue[] issues, Action? before = null) =>
+        factory.GitHub.Map(Patch, $"{RepoPath}/{{number}}", r =>
+        {
+            before?.Invoke();
+            var number = int.Parse(r.Path.Split('/')[^1], System.Globalization.CultureInfo.InvariantCulture);
+            return FakeGitHub.Json(GitHubIssue(issues.Single(i => i.Number == number), "closed", T0));
+        });
+
+    private async Task<(HttpStatusCode Status, BulkRunDto Run)> PostAsync(object body)
     {
         using var client = await factory.SignedInClientAsync();
         var response = await client.PostAsJsonAsync("/api/issues/bulk", body, Ct);
+        return (response.StatusCode, (await response.Content.ReadFromJsonAsync<BulkRunDto>(ReadSeed.Json, Ct))!);
+    }
+
+    /// <summary>Starts a GitHub bulk run and returns its first answer.</summary>
+    private async Task<BulkRunDto> StartAsync(object body)
+    {
+        var (status, run) = await PostAsync(body);
+        Assert.Equal(HttpStatusCode.Accepted, status);
+        Assert.NotNull(run.Id);
+        return run;
+    }
+
+    private async Task<BulkRunDto> GetRunAsync(long id)
+    {
+        using var client = await factory.SignedInClientAsync();
+        var response = await client.GetAsync($"/api/bulk-runs/{id}", Ct);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        return (await response.Content.ReadFromJsonAsync<BulkResultDto[]>(ReadSeed.Json, Ct))!;
+        return (await response.Content.ReadFromJsonAsync<BulkRunDto>(ReadSeed.Json, Ct))!;
+    }
+
+    /// <summary>Starts a GitHub bulk run, runs it to the end and returns its results.</summary>
+    private async Task<BulkResultDto[]> RunAsync(object body)
+    {
+        var run = await StartAsync(body);
+        await factory.DrainAsync();
+        return (await GetRunAsync(run.Id!.Value)).Results;
+    }
+
+    private async Task<BulkResultDto[]> InstantAsync(object body)
+    {
+        var (status, run) = await PostAsync(body);
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Null(run.Id);
+        Assert.Equal(run.Total, run.Finished);
+        return run.Results;
     }
 
     private static object Close(params Issue[] issues) => new { issueIds = issues.Select(i => i.Id), action = "close" };
@@ -84,13 +131,70 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
     private Task<Issue> StoredAsync(Issue issue) => _seed.WithDbAsync(db => db.Issues.SingleAsync(i => i.Id == issue.Id, Ct));
 
     [Fact]
+    public async Task Bulk_close_answers_at_once_and_runs_in_the_background()
+    {
+        var issues = Issues(44);
+        await SeedAsync(issues);
+        MapCloseAll(issues);
+        var order = issues.Reverse().Select(i => i.Id).ToArray();
+
+        var run = await StartAsync(new { issueIds = order, action = "close" });
+
+        Assert.Equal((44, 0), (run.Total, run.Finished));
+        Assert.Equal(order, run.Results.Select(r => r.IssueId));
+        Assert.All(run.Results, r => Assert.Equal(BulkOutcome.Pending, r.Outcome));
+        Assert.Empty(RepoRequests());
+
+        await factory.DrainAsync();
+
+        var done = await GetRunAsync(run.Id!.Value);
+        Assert.Equal((44, 44), (done.Total, done.Finished));
+        Assert.Equal(order, done.Results.Select(r => r.IssueId));
+        Assert.All(done.Results, r => Assert.Equal((BulkOutcome.Done, (string?)null), (r.Outcome, r.Code)));
+        Assert.Equal(order.Select(id => $"{RepoPath}/{id - (Repo.Id * 1000)}"), RepoRequests().Select(r => r.Path));
+    }
+
+    [Fact]
+    public async Task Bulk_run_reports_progress_while_it_runs()
+    {
+        var issues = Issues(20);
+        await SeedAsync(issues);
+        var closes = 0;
+        using var reached = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        MapCloseAll(issues, () =>
+        {
+            if (Interlocked.Increment(ref closes) != 13)
+                return;
+            reached.Set();
+            release.Wait(Ct);
+        });
+        var run = await StartAsync(Close(issues));
+
+        var drain = Task.Run(factory.DrainAsync, Ct);
+        await Task.Run(() => reached.Wait(TimeSpan.FromSeconds(30), Ct), Ct);
+        var halfway = await GetRunAsync(run.Id!.Value);
+        release.Set();
+        await drain;
+
+        Assert.Equal((20, 12), (halfway.Total, halfway.Finished));
+        Assert.All(halfway.Results.Take(12), r => Assert.Equal(BulkOutcome.Done, r.Outcome));
+        Assert.All(halfway.Results.Skip(12), r => Assert.Equal(BulkOutcome.Pending, r.Outcome));
+        Assert.Equal(20, (await GetRunAsync(run.Id.Value)).Finished);
+    }
+
+    [Fact]
     public async Task Bulk_add_label_posts_once_per_issue_as_the_owner()
     {
         var issues = Issues(3, ["question"], ["bug"]);
         await SeedAsync(issues);
 
-        var results = await BulkAsync(new { issueIds = issues.Select(i => i.Id), action = "addLabel", label = "bug" });
+        var run = await StartAsync(new { issueIds = issues.Select(i => i.Id), action = "addLabel", label = "bug" });
+        await factory.DrainAsync();
+        var results = (await GetRunAsync(run.Id!.Value)).Results;
 
+        // The stored issue already shows the label, so it is final at once.
+        Assert.Equal(BulkOutcome.Unchanged, run.Results[1].Outcome);
         Assert.Equal(
             [new(issues[0].Id, BulkOutcome.Done, null), new(issues[1].Id, BulkOutcome.Unchanged, null), new BulkResultDto(issues[2].Id, BulkOutcome.Done, null)],
             results);
@@ -113,11 +217,35 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
         await SeedAsync(issues);
         factory.GitHub.Map(HttpMethod.Delete, $"{RepoPath}/1/labels/{{name}}", _ => FakeGitHub.Json(new { message = "Label does not exist" }, HttpStatusCode.NotFound));
 
-        var results = await BulkAsync(new { issueIds = issues.Select(i => i.Id), action = "removeLabel", label = "needs info" });
+        var results = await RunAsync(new { issueIds = issues.Select(i => i.Id), action = "removeLabel", label = "needs info" });
 
         Assert.Equal([BulkOutcome.Unchanged, BulkOutcome.Unchanged, BulkOutcome.Done], results.Select(r => r.Outcome));
         Assert.Equal([$"{RepoPath}/1/labels/needs%20info", $"{RepoPath}/3/labels/needs%20info"], RepoRequests().Select(r => r.Path));
         Assert.Equal(["bug"], (await StoredAsync(issues[2])).Labels.Select(l => l.Name));
+    }
+
+    [Fact]
+    public async Task Bulk_label_from_a_run_fires_rules()
+    {
+        var issues = Issues(2);
+        await SeedAsync(issues);
+        await _seed.SaveAsync(db => db.Rules.Add(new Rule
+        {
+            Name = "Customer bug",
+            Enabled = true,
+            Trigger = RuleTrigger.LabelAdded,
+            TriggerLabel = "customer",
+            Conditions = new RuleConditions(),
+            Actions = [new RuleAction { Kind = RuleActionKind.AddLabel, Label = "bug" }],
+        }));
+
+        await RunAsync(new { issueIds = issues.Select(i => i.Id), action = "addLabel", label = "customer" });
+
+        var runs = await _seed.WithDbAsync(db => db.RuleRuns.OrderBy(r => r.IssueId).Select(r => r.IssueId).ToListAsync(Ct));
+        Assert.Equal(issues.Select(i => i.Id), runs);
+        // The same drain carries out the writes the rule queued.
+        foreach (var issue in issues)
+            Assert.Equal(["customer", "bug"], (await StoredAsync(issue)).Labels.Select(l => l.Name));
     }
 
     [Fact]
@@ -129,7 +257,7 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
         MapClose(issues[1], HttpStatusCode.Forbidden);
         MapClose(issues[2]);
 
-        var results = await BulkAsync(Close(issues));
+        var results = await RunAsync(Close(issues));
 
         Assert.Equal(
             [(BulkOutcome.Done, null), (BulkOutcome.Failed, "githubForbidden"), (BulkOutcome.Done, (string?)null)],
@@ -146,7 +274,7 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
         MapClose(issues[1], HttpStatusCode.Forbidden, ("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", $"{T0.AddMinutes(5).ToUnixTimeSeconds()}"));
         MapClose(issues[2]);
 
-        var results = await BulkAsync(Close(issues));
+        var results = await RunAsync(Close(issues));
 
         Assert.Equal(
             [(BulkOutcome.Done, null), (BulkOutcome.Failed, "githubUnavailable"), (BulkOutcome.NotAttempted, "githubUnavailable")],
@@ -159,25 +287,68 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
     }
 
     [Fact]
-    public async Task No_github_token_attempts_nothing()
+    public async Task A_stopped_run_leaves_another_queued_run_alone()
+    {
+        var issues = Issues(4);
+        await SeedAsync(issues);
+        MapClose(issues[0], HttpStatusCode.BadGateway);
+        MapClose(issues[1]);
+        MapClose(issues[2]);
+        MapClose(issues[3]);
+        var first = await StartAsync(Close(issues[0], issues[1]));
+        var second = await StartAsync(Close(issues[2], issues[3]));
+
+        await factory.DrainAsync();
+
+        Assert.Equal(
+            [(BulkOutcome.Failed, "githubUnavailable"), (BulkOutcome.NotAttempted, "githubUnavailable")],
+            (await GetRunAsync(first.Id!.Value)).Results.Select(r => (r.Outcome, r.Code)));
+        Assert.Equal(
+            [(BulkOutcome.Done, null), (BulkOutcome.Done, (string?)null)],
+            (await GetRunAsync(second.Id!.Value)).Results.Select(r => (r.Outcome, r.Code)));
+    }
+
+    [Fact]
+    public async Task No_github_token_stops_the_run_but_not_waiting_rule_writes()
     {
         var issues = Issues(3);
         await SeedAsync(issues);
         using var signedIn = await factory.SignedInClientAsync();
+        await _seed.SaveAsync(db => db.OwnerWrites.Add(new OwnerWrite
+        {
+            Kind = OwnerWriteKind.AddLabel,
+            IssueId = issues[0].Id,
+            Value = "customer",
+            Status = OwnerWriteStatus.Queued,
+            CreatedAt = T0,
+            NotBefore = T0,
+        }));
         await RemoveGitHubTokensAsync();
         try
         {
-            var results = await BulkAsync(Close(issues));
+            var results = await RunAsync(Close(issues));
 
             Assert.Equal(
                 [(BulkOutcome.Failed, "githubSignInNeeded"), (BulkOutcome.NotAttempted, "githubSignInNeeded"), (BulkOutcome.NotAttempted, "githubSignInNeeded")],
                 results.Select(r => (r.Outcome, r.Code)));
             Assert.Empty(RepoRequests());
+            var rule = await _seed.WithDbAsync(db => db.OwnerWrites.SingleAsync(w => w.BulkRunId == null, Ct));
+            Assert.Equal(OwnerWriteStatus.Waiting, rule.Status);
         }
         finally
         {
             factory.ForgetSignIns();
         }
+    }
+
+    [Fact]
+    public async Task Unknown_bulk_run_is_not_found()
+    {
+        using var client = await factory.SignedInClientAsync();
+
+        var response = await client.GetAsync("/api/bulk-runs/424242", Ct);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
 
     [Fact]
@@ -190,15 +361,14 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
             db.HiddenBots.Add(new HiddenBot { ActorId = 9009, Login = "bot[bot]" });
             db.InboxEntries.Add(ReadSeed.Entry(issues[0], T0, actorId: 9009));
         });
-        using var signedIn = await factory.SignedInClientAsync();
 
-        var triaged = await BulkAsync(new { issueIds = new[] { issues[0].Id }, action = "triage" });
+        var triaged = await InstantAsync(new { issueIds = new[] { issues[0].Id }, action = "triage" });
 
         Assert.Equal([BulkOutcome.Unchanged], triaged.Select(r => r.Outcome));
     }
 
     [Fact]
-    public async Task Bulk_move_and_triage_need_no_github_token()
+    public async Task Bulk_move_and_triage_still_answer_at_once()
     {
         var issues = Issues(4);
         await SeedAsync(issues);
@@ -213,8 +383,8 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
         await RemoveGitHubTokensAsync();
         try
         {
-            var moved = await BulkAsync(new { issueIds = new[] { issues[1].Id, issues[0].Id, issues[2].Id }, action = "move", columnId = NextId });
-            var triaged = await BulkAsync(new { issueIds = new[] { issues[0].Id, issues[1].Id }, action = "triage" });
+            var moved = await InstantAsync(new { issueIds = new[] { issues[1].Id, issues[0].Id, issues[2].Id }, action = "move", columnId = NextId });
+            var triaged = await InstantAsync(new { issueIds = new[] { issues[0].Id, issues[1].Id }, action = "triage" });
 
             Assert.Equal([BulkOutcome.Done, BulkOutcome.Done, BulkOutcome.Unchanged], moved.Select(r => r.Outcome));
             Assert.Equal([BulkOutcome.Done, BulkOutcome.Unchanged], triaged.Select(r => r.Outcome));
@@ -235,21 +405,26 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
     {
         var issues = Issues(1);
         await SeedAsync(issues);
-        var pull = ReadSeed.Issue(Repo, 2, edit: i => i.IsPullRequest = true);
-        await _seed.SaveAsync(db => db.Issues.Add(pull));
-        MapClose(issues[0]);
+        await _seed.SaveAsync(db =>
+        {
+            db.Issues.Add(ReadSeed.Issue(Repo, 2, edit: i => i.IsPullRequest = true));
+            db.Issues.Where(i => i.Id == issues[0].Id).ExecuteUpdate(s => s.SetProperty(i => i.State, IssueState.Closed));
+        });
 
-        var results = await BulkAsync(Close(pull, issues[0]));
+        var run = await StartAsync(new { issueIds = new[] { Repo.Id * 1000 + 2, issues[0].Id }, action = "close" });
 
-        Assert.Equal([(BulkOutcome.Failed, "issueGone"), (BulkOutcome.Done, (string?)null)], results.Select(r => (r.Outcome, r.Code)));
-        Assert.DoesNotContain(RepoRequests(), r => r.Path == $"{RepoPath}/2");
+        // Nothing is left for GitHub, so the run is finished when it is answered.
+        Assert.Equal((2, 2), (run.Total, run.Finished));
+        Assert.Equal([(BulkOutcome.Failed, "issueGone"), (BulkOutcome.Unchanged, (string?)null)], run.Results.Select(r => (r.Outcome, r.Code)));
+        await factory.DrainAsync();
+        Assert.Empty(RepoRequests());
     }
 
     public static TheoryData<string> InvalidRequests => new()
     {
         """{ "issueIds": [], "action": "close" }""",
         """{ "issueIds": [1, 1], "action": "close" }""",
-        $$"""{ "issueIds": [{{string.Join(", ", Enumerable.Range(1, 101))}}], "action": "close" }""",
+        $$"""{ "issueIds": [{{string.Join(", ", Enumerable.Range(1, 1001))}}], "action": "close" }""",
         """{ "issueIds": [1], "action": "reopen" }""",
         """{ "issueIds": [1], "action": "addLabel", "label": "" }""",
         $$"""{ "issueIds": [1], "action": "removeLabel", "label": "{{new string('x', 51)}}" }""",
@@ -268,5 +443,6 @@ public sealed class BulkTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Empty(RepoRequests());
+        Assert.Equal(0, await _seed.WithDbAsync(db => db.BulkRuns.CountAsync(Ct)));
     }
 }

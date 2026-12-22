@@ -26,7 +26,7 @@ public sealed partial class CatchUpSync(
     /// <summary>How long a webhook delivery ID is kept. GitHub redelivers within hours, so a week is plenty.</summary>
     public static readonly TimeSpan DeliveryRetention = TimeSpan.FromDays(7);
 
-    /// <summary>How long rule runs and finished background writes are kept.</summary>
+    /// <summary>How long rule runs, bulk runs and finished background writes are kept.</summary>
     public static readonly TimeSpan RunRetention = TimeSpan.FromDays(90);
 
     /// <summary>
@@ -75,6 +75,8 @@ public sealed partial class CatchUpSync(
         await db.WebhookDeliveries.Where(d => d.ReceivedAt < cutoff).ExecuteDeleteAsync(ct);
         var runCutoff = now - RunRetention;
         await db.RuleRuns.Where(r => r.FiredAt < runCutoff).ExecuteDeleteAsync(ct);
+        // A bulk run's writes go with it.
+        await db.BulkRuns.Where(r => r.CreatedAt < runCutoff).ExecuteDeleteAsync(ct);
         await db.OwnerWrites.Where(w => w.FinishedAt < runCutoff).ExecuteDeleteAsync(ct);
     }
 

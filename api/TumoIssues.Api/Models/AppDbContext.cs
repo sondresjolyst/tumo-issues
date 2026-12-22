@@ -25,6 +25,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<RuleRun> RuleRuns => Set<RuleRun>();
     public DbSet<PullRequestLink> PullRequestLinks => Set<PullRequestLink>();
     public DbSet<OwnerWrite> OwnerWrites => Set<OwnerWrite>();
+    public DbSet<BulkRun> BulkRuns => Set<BulkRun>();
     public DbSet<WebhookDelivery> WebhookDeliveries => Set<WebhookDelivery>();
     public DbSet<SyncState> SyncStates => Set<SyncState>();
 
@@ -151,6 +152,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             e.Property(w => w.Status).HasConversion<string>();
             e.HasIndex(w => new { w.Status, w.NotBefore, w.Id });
             e.HasIndex(w => new { w.BulkRunId, w.Position });
+            e.HasOne<BulkRun>().WithMany().HasForeignKey(w => w.BulkRunId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<BulkRun>(e =>
+        {
+            e.HasIndex(r => r.CreatedAt);
         });
 
         builder.Entity<WebhookDelivery>(e =>

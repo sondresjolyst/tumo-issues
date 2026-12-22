@@ -439,8 +439,8 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
     /// <summary>
     /// A rule write without a token waits, and so does every other queued rule write. A rule write GitHub cannot take
     /// now is tried again later, and the other queued rule writes wait as long, since GitHub's limit holds for all.
-    /// A bulk write without a token or with GitHub unavailable stops every queued bulk write. Other failures fail
-    /// the row only.
+    /// A bulk write without a token or with GitHub unavailable stops the rest of its own run. Another bulk run keeps
+    /// going and gets GitHub's own answer. Other failures fail the row only.
     /// </summary>
     private async Task FailAsync(AppDbContext db, OwnerWrite write, string code, TimeSpan? retryAfter, CancellationToken ct)
     {
@@ -491,7 +491,7 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
             if (!isRule && code is GitHubErrors.SignInNeeded or GitHubErrors.Unavailable)
             {
                 await db.OwnerWrites
-                    .Where(w => w.Status == OwnerWriteStatus.Queued && w.BulkRunId != null)
+                    .Where(w => w.Status == OwnerWriteStatus.Queued && w.BulkRunId == write.BulkRunId)
                     .ExecuteUpdateAsync(s => s
                         .SetProperty(w => w.Status, OwnerWriteStatus.NotAttempted)
                         .SetProperty(w => w.Code, code)

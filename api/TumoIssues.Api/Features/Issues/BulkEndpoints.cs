@@ -1,21 +1,27 @@
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
 using TumoIssues.Api.Features.Board;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
-using TumoIssues.Api.Sync;
+using TumoIssues.Api.Runner;
 
 namespace TumoIssues.Api.Features.Issues;
 
 /// <summary>One action for many issues. <see cref="Label"/> is for the label actions, <see cref="ColumnId"/> for a move.</summary>
 public sealed record BulkRequest(long[] IssueIds, string Action, string? Label, long? ColumnId);
 
-public enum BulkOutcome { Done, Unchanged, Failed, NotAttempted }
+/// <summary>What became of one issue. <see cref="Pending"/> is a GitHub write still queued or running.</summary>
+public enum BulkOutcome { Done, Unchanged, Failed, NotAttempted, Pending }
 
 /// <summary>What happened to one issue. <see cref="Code"/> says why it failed or was not attempted.</summary>
 public sealed record BulkResultDto(long IssueId, BulkOutcome Outcome, string? Code);
+
+/// <summary>
+/// A bulk action and its results in request order. <see cref="Id"/> is the background run of a GitHub action, null
+/// for a move or triage, which are final at once. <see cref="Finished"/> counts the results that are not pending.
+/// </summary>
+public sealed record BulkRunDto(long? Id, string Action, int Total, int Finished, BulkResultDto[] Results);
 
 public static class BulkActions
 {
@@ -32,7 +38,7 @@ public static class BulkActions
 
 public sealed class BulkRequestValidator : AbstractValidator<BulkRequest>
 {
-    public const int MaxIssues = 100;
+    public const int MaxIssues = 1000;
 
     public BulkRequestValidator(AppDbContext db)
     {
@@ -50,67 +56,82 @@ public sealed class BulkRequestValidator : AbstractValidator<BulkRequest>
 }
 
 /// <summary>
-/// Bulk actions from the lists. GitHub actions run one issue at a time as the owner, and each success is stored at
-/// once, so a later failure never loses it. A failure that would hit every issue stops the run, any other fails that
-/// issue only. Moves and triage never leave the app and are saved together.
+/// Bulk actions from the lists. A GitHub action is stored as a <see cref="BulkRun"/> with one <see cref="OwnerWrite"/>
+/// per issue, and the runner sends the writes as the owner one at a time. The answer comes at once and the app follows
+/// the run. Moves and triage never leave the app, so they are saved together and answered final.
 /// </summary>
-public sealed partial class BulkEndpoints : IEndpoint
+public sealed class BulkEndpoints : IEndpoint
 {
     public void Map(IEndpointRouteBuilder app) =>
         app.MapPost("/api/issues/bulk", BulkAsync).WithValidation<BulkRequest>();
 
     private static async Task<IResult> BulkAsync(
-        BulkRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer, BoardRanks ranks, TimeProvider clock,
-        ILogger<BulkEndpoints> logger, CancellationToken ct)
+        BulkRequest request, AppDbContext db, IOwnerWriteSignal ownerWrites, BoardRanks ranks, TimeProvider clock, CancellationToken ct)
     {
         var ids = request.IssueIds;
-        var rows = await (
-            from i in Visibility.ListedIssues(db)
-            join r in db.Repositories on i.RepositoryId equals r.Id
-            where ids.Contains(i.Id)
-            select new { i.Id, RepositoryId = r.Id, r.FullName, i.Number, i.State, i.Labels }).AsNoTracking().ToListAsync(ct);
-        var targets = rows.ToDictionary(
-            r => r.Id,
-            r => new Target(r.Id, r.RepositoryId, r.FullName, r.Number, r.State, [.. r.Labels.Select(l => l.Name)]));
+        var rows = await Visibility.ListedIssues(db)
+            .Where(i => ids.Contains(i.Id))
+            .Select(i => new { i.Id, i.State, i.Labels })
+            .AsNoTracking()
+            .ToListAsync(ct);
+        var targets = rows.ToDictionary(r => r.Id, r => new Target(r.State, [.. r.Labels.Select(l => l.Name)]));
 
         return request.Action switch
         {
-            BulkActions.Move => await MoveAsync(ids, request.ColumnId!.Value, targets, db, ranks, ct),
-            BulkActions.Triage => await TriageAsync(ids, targets, db, clock, ct),
-            _ => Results.Ok(await RunOnGitHubAsync(request, targets, db, github, writer, logger, ct)),
+            BulkActions.Move => await MoveAsync(request, targets, db, ranks, ct),
+            BulkActions.Triage => await TriageAsync(request, targets, db, clock, ct),
+            _ => await QueueAsync(request, targets, db, ownerWrites, clock, ct),
         };
     }
 
-    private static async Task<List<BulkResultDto>> RunOnGitHubAsync(
-        BulkRequest request, Dictionary<long, Target> targets, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
-        ILogger<BulkEndpoints> logger, CancellationToken ct)
+    /// <summary>
+    /// Stores the run with one write per issue in request order. An issue no longer listed fails at once, and one the
+    /// stored issue already shows done needs no GitHub call. The runner checks the stored issue again when it gets there.
+    /// </summary>
+    private static async Task<IResult> QueueAsync(
+        BulkRequest request, Dictionary<long, Target> targets, AppDbContext db, IOwnerWriteSignal ownerWrites, TimeProvider clock,
+        CancellationToken ct)
     {
-        var results = new List<BulkResultDto>(request.IssueIds.Length);
-        string? stoppedBy = null;
-        foreach (var id in request.IssueIds)
+        var now = clock.GetUtcNow();
+        var run = new BulkRun { Action = request.Action, Label = request.Label, Total = request.IssueIds.Length, CreatedAt = now };
+        var kind = request.Action switch
         {
-            if (stoppedBy is not null)
-                results.Add(new BulkResultDto(id, BulkOutcome.NotAttempted, stoppedBy));
-            else if (!targets.TryGetValue(id, out var target))
-                results.Add(new BulkResultDto(id, BulkOutcome.Failed, GitHubErrors.IssueGone));
-            else if (IsUnchanged(request, target))
-                results.Add(new BulkResultDto(id, BulkOutcome.Unchanged, null));
-            else
+            BulkActions.AddLabel => OwnerWriteKind.AddLabel,
+            BulkActions.RemoveLabel => OwnerWriteKind.RemoveLabel,
+            _ => OwnerWriteKind.Close,
+        };
+        var writes = request.IssueIds.Select((id, position) =>
+        {
+            var (status, code) = !targets.TryGetValue(id, out var target) ? (OwnerWriteStatus.Failed, GitHubErrors.IssueGone)
+                : IsUnchanged(request, target) ? (OwnerWriteStatus.Unchanged, null)
+                : (OwnerWriteStatus.Queued, (string?)null);
+            return new OwnerWrite
             {
-                try
-                {
-                    results.Add(new BulkResultDto(id, await ApplyAsync(request, target, db, github, writer, logger, ct), null));
-                }
-                catch (Exception ex) when (GitHubErrors.CodeOf(ex) is { } code)
-                {
-                    results.Add(new BulkResultDto(id, BulkOutcome.Failed, code));
-                    // Without a token or with GitHub down or rate limited, every later issue would fail the same way.
-                    if (code is GitHubErrors.SignInNeeded or GitHubErrors.Unavailable)
-                        stoppedBy = code;
-                }
-            }
+                Kind = kind,
+                IssueId = id,
+                Value = BulkActions.IsLabel(request.Action) ? request.Label : null,
+                Status = status,
+                Code = code,
+                Position = position,
+                CreatedAt = now,
+                NotBefore = now,
+                FinishedAt = status == OwnerWriteStatus.Queued ? null : now,
+            };
+        }).ToList();
+
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            db.BulkRuns.Add(run);
+            await db.SaveChangesAsync(ct);
+            foreach (var write in writes)
+                write.BulkRunId = run.Id;
+            db.OwnerWrites.AddRange(writes);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
         }
-        return results;
+        if (writes.Any(w => w.Status == OwnerWriteStatus.Queued))
+            ownerWrites.Wake();
+        return Results.Accepted($"/api/bulk-runs/{run.Id}", BulkRunEndpoints.Dto(run, writes));
     }
 
     /// <summary>What the stored issue already shows needs no GitHub call. GitHub matches label names ignoring case.</summary>
@@ -121,58 +142,27 @@ public sealed partial class BulkEndpoints : IEndpoint
         _ => target.State == IssueState.Closed,
     };
 
-    /// <summary>Sends the action to GitHub and stores its answer. GitHub exceptions reach the caller.</summary>
-    private static async Task<BulkOutcome> ApplyAsync(
-        BulkRequest request, Target target, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
-        ILogger<BulkEndpoints> logger, CancellationToken ct)
-    {
-        Func<Task> store;
-        switch (request.Action)
-        {
-            case BulkActions.AddLabel:
-                var added = await github.AddLabelAsync(target.FullName, target.Number, request.Label!, ct);
-                store = () => writer.ReplaceLabelsAsync(target.IssueId, added, ct);
-                break;
-            case BulkActions.RemoveLabel:
-                if (await github.RemoveLabelAsync(target.FullName, target.Number, request.Label!, ct) is not { } left)
-                    return BulkOutcome.Unchanged;
-                store = () => writer.ReplaceLabelsAsync(target.IssueId, left, ct);
-                break;
-            default:
-                // The writer moves a closed issue's plan item to Done.
-                var closed = await github.SetStateAsync(target.FullName, target.Number, IssueState.Closed, ct);
-                store = () => db.RetryOnUniqueViolationAsync(() => writer.UpsertIssueAsync(closed, target.RepositoryId, isNew: false, ct));
-                break;
-        }
-
-        try
-        {
-            await store();
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // GitHub took the action, so it is done. The webhook or the sync brings the stored issue up to date.
-            LogLocalWriteFailed(logger, ex.GetType().Name);
-            db.ChangeTracker.Clear();
-        }
-        return BulkOutcome.Done;
-    }
+    /// <summary>The answer to an action that ends within the request, so every result is final.</summary>
+    private static IResult Final(BulkRequest request, BulkResultDto[] results) =>
+        Results.Ok(new BulkRunDto(null, request.Action, results.Length, results.Length, results));
 
     /// <summary>
     /// Puts the cards at the top of the column in the order sent and clears the column a closed card left, like a
     /// move in the panel or on the board.
     /// </summary>
     private static async Task<IResult> MoveAsync(
-        long[] ids, long columnId, Dictionary<long, Target> targets, AppDbContext db, BoardRanks ranks, CancellationToken ct)
+        BulkRequest request, Dictionary<long, Target> targets, AppDbContext db, BoardRanks ranks, CancellationToken ct)
     {
+        var ids = request.IssueIds;
+        var columnId = request.ColumnId!.Value;
         var plans = await db.PlanItems.Where(p => ids.Contains(p.IssueId)).ToDictionaryAsync(p => p.IssueId, ct);
-        var results = ids.Select(id => new BulkResultDto(
+        BulkResultDto[] results = [.. ids.Select(id => new BulkResultDto(
             id,
             !targets.ContainsKey(id) ? BulkOutcome.Failed : plans.GetValueOrDefault(id)?.ColumnId == columnId ? BulkOutcome.Unchanged : BulkOutcome.Done,
-            targets.ContainsKey(id) ? null : GitHubErrors.IssueGone)).ToList();
+            targets.ContainsKey(id) ? null : GitHubErrors.IssueGone))];
         var moving = results.Where(r => r.Outcome == BulkOutcome.Done).Select(r => r.IssueId).ToList();
         if (moving.Count == 0)
-            return Results.Ok(results);
+            return Final(request, results);
 
         try
         {
@@ -203,13 +193,14 @@ public sealed partial class BulkEndpoints : IEndpoint
             // The column was deleted meanwhile, so the owner moves them again.
             return Results.Json(new { code = "boardConflict" }, statusCode: StatusCodes.Status409Conflict);
         }
-        return Results.Ok(results);
+        return Final(request, results);
     }
 
     /// <summary>Marks every untriaged inbox entry of the issues triaged.</summary>
     private static async Task<IResult> TriageAsync(
-        long[] ids, Dictionary<long, Target> targets, AppDbContext db, TimeProvider clock, CancellationToken ct)
+        BulkRequest request, Dictionary<long, Target> targets, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
+        var ids = request.IssueIds;
         var listed = ids.Where(targets.ContainsKey).ToArray();
         var untriaged = await db.InboxEntries.WithoutHiddenBots(db)
             .Where(e => listed.Contains(e.IssueId) && e.TriagedAt == null)
@@ -223,13 +214,10 @@ public sealed partial class BulkEndpoints : IEndpoint
                 .Where(e => untriaged.Contains(e.IssueId) && e.TriagedAt == null)
                 .ExecuteUpdateAsync(s => s.SetProperty(e => e.TriagedAt, now), ct);
         }
-        return Results.Ok(ids.Select(id => !targets.ContainsKey(id)
+        return Final(request, [.. ids.Select(id => !targets.ContainsKey(id)
             ? new BulkResultDto(id, BulkOutcome.Failed, GitHubErrors.IssueGone)
-            : new BulkResultDto(id, untriaged.Contains(id) ? BulkOutcome.Done : BulkOutcome.Unchanged, null)).ToList());
+            : new BulkResultDto(id, untriaged.Contains(id) ? BulkOutcome.Done : BulkOutcome.Unchanged, null))]);
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "GitHub took a bulk action but the local write failed with {ExceptionType}")]
-    private static partial void LogLocalWriteFailed(ILogger logger, string exceptionType);
-
-    private sealed record Target(long IssueId, long RepositoryId, string FullName, int Number, IssueState State, string[] Labels);
+    private sealed record Target(IssueState State, string[] Labels);
 }
