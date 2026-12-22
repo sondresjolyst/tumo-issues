@@ -2,12 +2,50 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ReposView } from '@/components/repos/ReposView';
 import { getRepos, getStatus } from '@/services/repos';
+import type { RepoRow } from '@/services/types';
+import { nav } from '../inbox/navigation';
 
+vi.mock('next/navigation', async () => (await import('../inbox/navigation')).navigationMock());
 vi.mock('@/services/repos', () => ({ getRepos: vi.fn(), getStatus: vi.fn() }));
 
 const status = { lastWebhookAt: null, lastCatchUpAt: null };
 
+const repo = (id: number, name: string, open: number): RepoRow => ({
+    id,
+    name,
+    private: false,
+    open,
+    untriaged: 0,
+    noReply: 0,
+    oldestOpenNumber: null,
+    oldestOpenDays: null,
+    lastActivityAt: null,
+});
+
 describe('ReposView', () => {
+    beforeEach(() => nav.set(''));
+
+    it('keeps the sort in the URL and reads it back on load', async () => {
+        vi.mocked(getRepos).mockResolvedValue({
+            totals: { open: 10, untriaged: 0, waitingOnReply: 0, repos: 2 },
+            rows: [repo(1, 'altinnendata', 2), repo(2, 'garge-app', 8)],
+        });
+        vi.mocked(getStatus).mockResolvedValue(status);
+        nav.set('sort=open&dir=desc');
+        render(<ReposView />);
+        expect(await screen.findByRole('columnheader', { name: 'Open' })).toHaveAttribute('aria-sort', 'descending');
+        expect(screen.getAllByRole('link').map((l) => l.textContent)).toEqual(['garge-app', 'altinnendata']);
+
+        await userEvent.click(screen.getByRole('button', { name: 'Open' }));
+        expect(nav.replace).toHaveBeenLastCalledWith('/?sort=open&dir=asc', {
+            scroll: false,
+        });
+        expect(screen.getAllByRole('link').map((l) => l.textContent)).toEqual(['altinnendata', 'garge-app']);
+
+        await userEvent.click(screen.getByRole('button', { name: 'Repo' }));
+        expect(nav.replace).toHaveBeenLastCalledWith('/', { scroll: false });
+    });
+
     it('shows one line when no repo is installed', async () => {
         vi.mocked(getRepos).mockResolvedValue({
             totals: { open: 0, untriaged: 0, waitingOnReply: 0, repos: 0 },

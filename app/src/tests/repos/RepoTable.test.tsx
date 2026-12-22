@@ -1,6 +1,8 @@
 import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { RepoTable } from '@/components/repos/RepoTable';
 import { SyncStatus } from '@/components/repos/SyncStatus';
+import { DEFAULT_REPO_SORT } from '@/lib/repoSort';
 import type { RepoRow } from '@/services/types';
 
 const NOW = Date.parse('2026-12-21T12:00:00Z');
@@ -53,7 +55,7 @@ describe('SyncStatus', () => {
 
 describe('RepoTable', () => {
     it('repo name links to the issue list for that repo', () => {
-        render(<RepoTable rows={[row()]} now={NOW} />);
+        render(<RepoTable rows={[row()]} now={NOW} sort={DEFAULT_REPO_SORT} onSort={() => {}} />);
         expect(screen.getByRole('link', { name: 'garge-app' })).toHaveAttribute('href', '/issues?repos=4');
     });
 
@@ -72,6 +74,8 @@ describe('RepoTable', () => {
                     }),
                 ]}
                 now={NOW}
+                sort={DEFAULT_REPO_SORT}
+                onSort={() => {}}
             />,
         );
         const first = screen.getByRole('row', { name: /garge-app/ });
@@ -79,5 +83,38 @@ describe('RepoTable', () => {
         expect(within(first).getByText('14 min ago')).toBeInTheDocument();
         const empty = screen.getByRole('row', { name: /empty/ });
         expect(within(empty).getAllByText('None')).toHaveLength(2);
+    });
+
+    it('marks only the sorted column with aria-sort', () => {
+        const { rerender } = render(<RepoTable rows={[row()]} now={NOW} sort={DEFAULT_REPO_SORT} onSort={() => {}} />);
+        expect(screen.getByRole('columnheader', { name: 'Repo' })).toHaveAttribute('aria-sort', 'ascending');
+        expect(screen.getByRole('columnheader', { name: 'Open' })).not.toHaveAttribute('aria-sort');
+        rerender(<RepoTable rows={[row()]} now={NOW} sort={{ key: 'open', dir: 'desc' }} onSort={() => {}} />);
+        expect(screen.getByRole('columnheader', { name: 'Open' })).toHaveAttribute('aria-sort', 'descending');
+        expect(screen.getByRole('columnheader', { name: 'Repo' })).not.toHaveAttribute('aria-sort');
+    });
+
+    it('a header click sorts by that column and a second click turns the direction', async () => {
+        const onSort = vi.fn();
+        const { rerender } = render(<RepoTable rows={[row()]} now={NOW} sort={DEFAULT_REPO_SORT} onSort={onSort} />);
+        await userEvent.click(screen.getByRole('button', { name: 'Open' }));
+        expect(onSort).toHaveBeenLastCalledWith({ key: 'open', dir: 'desc' });
+        await userEvent.click(screen.getByRole('button', { name: 'Repo' }));
+        expect(onSort).toHaveBeenLastCalledWith({ key: 'name', dir: 'desc' });
+        rerender(<RepoTable rows={[row()]} now={NOW} sort={{ key: 'open', dir: 'desc' }} onSort={onSort} />);
+        await userEvent.click(screen.getByRole('button', { name: 'Open' }));
+        expect(onSort).toHaveBeenLastCalledWith({ key: 'open', dir: 'asc' });
+    });
+
+    it('shows the rows in the given sort', () => {
+        render(
+            <RepoTable
+                rows={[row(), row({ id: 5, name: 'altinnendata', open: 9 })]}
+                now={NOW}
+                sort={{ key: 'open', dir: 'desc' }}
+                onSort={() => {}}
+            />,
+        );
+        expect(screen.getAllByRole('link').map((l) => l.textContent)).toEqual(['altinnendata', 'garge-app']);
     });
 });
