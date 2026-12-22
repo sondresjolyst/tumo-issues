@@ -25,16 +25,21 @@ describe('parseRepoSort', () => {
         expect(parseRepoSort(new URLSearchParams('sort=lastActivity&dir=asc'))).toEqual({ key: 'lastActivity', dir: 'asc' });
     });
 
-    it('falls back to repo name ascending for a missing or unknown value', () => {
+    it('falls back to the default order for a missing or unknown column', () => {
         expect(parseRepoSort(new URLSearchParams())).toEqual(DEFAULT_REPO_SORT);
         expect(parseRepoSort(new URLSearchParams('sort=stars&dir=desc'))).toEqual(DEFAULT_REPO_SORT);
-        expect(parseRepoSort(new URLSearchParams('sort=open&dir=sideways'))).toEqual({ key: 'open', dir: 'asc' });
+    });
+
+    it('starts a column in its first direction when the direction is missing or unknown', () => {
+        expect(parseRepoSort(new URLSearchParams('sort=open&dir=sideways'))).toEqual({ key: 'open', dir: 'desc' });
+        expect(parseRepoSort(new URLSearchParams('sort=name'))).toEqual({ key: 'name', dir: 'asc' });
     });
 
     it('round trips through the query and leaves the default out', () => {
         expect(repoSortQuery(DEFAULT_REPO_SORT)).toBe('');
-        const sort = { key: 'noReply', dir: 'desc' } as const;
-        expect(parseRepoSort(new URLSearchParams(repoSortQuery(sort)))).toEqual(sort);
+        for (const sort of [{ key: 'noReply', dir: 'desc' } as const, { key: 'name', dir: 'asc' } as const]) {
+            expect(parseRepoSort(new URLSearchParams(repoSortQuery(sort)))).toEqual(sort);
+        }
     });
 });
 
@@ -69,10 +74,23 @@ describe('sortRepos', () => {
         expect(names(sortRepos(rows, { key: 'name', dir: 'desc' }))).toEqual(['pyttogpanne', 'nstuning', 'garge-app', 'Altinnendata']);
     });
 
-    it('keeps the given order for equal values in both directions', () => {
-        expect(names(sortRepos(rows, { key: 'open', dir: 'desc' }))).toEqual(['garge-app', 'nstuning', 'Altinnendata', 'pyttogpanne']);
-        expect(names(sortRepos(rows, { key: 'open', dir: 'asc' }))).toEqual(['Altinnendata', 'pyttogpanne', 'garge-app', 'nstuning']);
-        expect(names(sortRepos(rows, { key: 'untriaged', dir: 'desc' }))).toEqual(['garge-app', 'Altinnendata', 'pyttogpanne', 'nstuning']);
+    it('sorts ties by repo name in both directions, whatever order they came in', () => {
+        const shuffled = [rows[3], rows[2], rows[1], rows[0]];
+        expect(names(sortRepos(shuffled, { key: 'open', dir: 'desc' }))).toEqual(['garge-app', 'nstuning', 'Altinnendata', 'pyttogpanne']);
+        expect(names(sortRepos(shuffled, { key: 'open', dir: 'asc' }))).toEqual(['Altinnendata', 'pyttogpanne', 'garge-app', 'nstuning']);
+        expect(names(sortRepos(shuffled, { key: 'untriaged', dir: 'desc' }))).toEqual(['Altinnendata', 'garge-app', 'pyttogpanne', 'nstuning']);
+    });
+
+    it('puts repos that need attention first by default: most untriaged, then most with no reply, then name', () => {
+        const attention = [
+            row(1, 'quiet'),
+            row(2, 'waiting', { noReply: 3 }),
+            row(3, 'busy', { untriaged: 2 }),
+            row(4, 'busy-and-waiting', { untriaged: 2, noReply: 1 }),
+            row(5, 'also-quiet'),
+            row(6, 'most', { untriaged: 5 }),
+        ];
+        expect(names(sortRepos(attention, DEFAULT_REPO_SORT))).toEqual(['most', 'busy-and-waiting', 'busy', 'waiting', 'also-quiet', 'quiet']);
     });
 
     it('puts repos with no value last in both directions', () => {
@@ -83,6 +101,7 @@ describe('sortRepos', () => {
             'nstuning',
         ]);
         expect(names(sortRepos(rows, { key: 'oldestOpen', dir: 'asc' }))).toEqual(['Altinnendata', 'garge-app', 'pyttogpanne', 'nstuning']);
+        expect(names(sortRepos([row(9, 'zeta'), ...rows], { key: 'oldestOpen', dir: 'asc' })).slice(-2)).toEqual(['nstuning', 'zeta']);
         expect(names(sortRepos(rows, { key: 'lastActivity', dir: 'desc' }))).toEqual([
             'Altinnendata',
             'garge-app',

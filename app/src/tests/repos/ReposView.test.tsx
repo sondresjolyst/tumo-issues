@@ -43,7 +43,19 @@ describe('ReposView', () => {
         expect(screen.getAllByRole('link').map((l) => l.textContent)).toEqual(['altinnendata', 'garge-app']);
 
         await userEvent.click(screen.getByRole('button', { name: 'Repo' }));
-        expect(nav.replace).toHaveBeenLastCalledWith('/', { scroll: false });
+        expect(nav.replace).toHaveBeenLastCalledWith('/?sort=name&dir=asc', { scroll: false });
+    });
+
+    it('lists repos that need attention first when the URL has no sort', async () => {
+        vi.mocked(getRepos).mockResolvedValue({
+            totals: { open: 3, untriaged: 1, waitingOnReply: 0, repos: 2 },
+            rows: [repo(1, 'altinnendata', 2), { ...repo(2, 'garge-app', 1), untriaged: 1 }],
+        });
+        vi.mocked(getStatus).mockResolvedValue(status);
+        render(<ReposView />);
+        expect(await screen.findByRole('link', { name: 'garge-app' })).toBeInTheDocument();
+        expect(screen.getAllByRole('link').map((l) => l.textContent)).toEqual(['garge-app', 'altinnendata']);
+        for (const header of screen.getAllByRole('columnheader')) expect(header).not.toHaveAttribute('aria-sort');
     });
 
     it('shows one line when no repo is installed', async () => {
