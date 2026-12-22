@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import pg from 'pg';
 import { expect, shoot, signIn, test } from './fixtures';
 import { recordedWrites } from './webhook';
@@ -98,4 +99,42 @@ test('on a wide window the board drawer and its panel fill the viewport', async 
     const box = await panel.boundingBox();
     expect(box?.width).toBe(520);
     expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(900);
+});
+
+test('a click beside the panel closes it on the inbox and the issue list, while their controls keep it open', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/?issue=9101');
+    const panel = page.getByRole('region', { name: 'Issue alpha #1' });
+    await expect(panel.getByRole('heading', { name: 'The export button does nothing' })).toBeVisible();
+    await page.getByRole('switch', { name: 'Hide bots' }).click();
+    await expect(page).toHaveURL(/[?&]hideBots=/);
+    await expect(panel).toBeVisible();
+    await page.getByRole('heading', { name: 'Inbox', level: 1 }).click();
+    await expect(page).not.toHaveURL(/issue=/);
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Inbox', level: 1 })).toBeFocused();
+
+    await page.goto('/issues?issue=9101');
+    await expect(panel.getByRole('heading', { name: 'The export button does nothing' })).toBeVisible();
+    const shots = process.env.E2E_SCREENSHOT_DIR;
+    if (shots) await page.screenshot({ path: join(shots, 'outside-click-issues-open-1280.png') });
+    await page.getByRole('combobox', { name: 'State' }).selectOption('closed');
+    await expect(panel).toBeVisible();
+    // The empty space under the list, inside main.
+    const main = (await page.locator('main').boundingBox())!;
+    await page.mouse.click(main.x + main.width / 4, main.y + main.height - 12);
+    await expect(page).not.toHaveURL(/issue=/);
+    await expect(panel).toHaveCount(0);
+    if (shots) await page.screenshot({ path: join(shots, 'outside-click-issues-closed-1280.png') });
+
+    // On a phone the panel sits below the list, and a tap on the list closes it the same way.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/issues?issue=9101');
+    await expect(panel.getByRole('heading', { name: 'The export button does nothing' })).toBeVisible();
+    await panel.scrollIntoViewIfNeeded();
+    if (shots) await page.screenshot({ path: join(shots, 'outside-click-issues-open-390.png') });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.getByRole('heading', { level: 1 }).click();
+    await expect(page).not.toHaveURL(/issue=/);
+    await expect(panel).toHaveCount(0);
 });

@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IssuePanel } from '@/components/inbox/IssuePanel';
+import { useOutsideClose } from '@/lib/useOutsideClose';
 import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
 import { getRepoLabels } from '@/services/repos';
 import { getColumns } from '@/services/board';
@@ -323,6 +324,51 @@ describe('IssuePanel', () => {
         expect(setIssueLabels).toHaveBeenCalledWith(11, ['bug', 'customer']);
         await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'customer' })).toBeNull());
         expect(screen.getByText('customer')).toBeInTheDocument();
+    });
+
+    it('a click outside the panel leaves the open label picker and its picks alone', async () => {
+        const user = userEvent.setup();
+        const onClose = vi.fn();
+        function Page() {
+            const panelRef = useRef<HTMLElement>(null);
+            useOutsideClose(true, panelRef, onClose);
+            return (
+                <main>
+                    <p>Empty space</p>
+                    <IssuePanel ref={panelRef} issueId={11} signInHref="/login" githubSignInNeeded={false} onGitHubSignInNeeded={() => {}} onClose={onClose} />
+                </main>
+            );
+        }
+        render(<Page />);
+        await user.click(await screen.findByRole('button', { name: 'Edit labels' }));
+        await user.click(await screen.findByRole('checkbox', { name: 'customer' }));
+        await user.click(screen.getByText('Empty space'));
+
+        expect(onClose).not.toHaveBeenCalled();
+        expect(screen.getByRole('checkbox', { name: 'customer' })).toBeChecked();
+    });
+
+    it('a typed note survives a remount until it saves', async () => {
+        const user = userEvent.setup();
+        vi.mocked(savePlan).mockRejectedValue(new Error('offline'));
+        const first = render(<Harness />);
+        const note = await screen.findByRole('textbox', { name: 'Private note' });
+        await waitFor(() => expect(note).toBeEnabled());
+        await user.type(note, 'Check the MQTT reconnect');
+        first.unmount();
+
+        render(<Harness />);
+        expect(await screen.findByRole('textbox', { name: 'Private note' })).toHaveValue('Check the MQTT reconnect');
+    });
+
+    it('an unsent reply survives a remount', async () => {
+        const user = userEvent.setup();
+        const first = render(<Harness />);
+        await user.type(await screen.findByRole('textbox', { name: 'Reply on GitHub' }), 'Half a reply');
+        first.unmount();
+
+        render(<Harness />);
+        expect(await screen.findByRole('textbox', { name: 'Reply on GitHub' })).toHaveValue('Half a reply');
     });
 
     it('panel lists linked pull requests with their state', async () => {

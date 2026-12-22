@@ -1,14 +1,15 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IssueListView } from '@/components/issues/IssueListView';
 import { getColumns } from '@/services/board';
 import { getBulkRun, listIssues, runBulk } from '@/services/issueList';
 import { getLabels } from '@/services/labels';
+import { getIssue } from '@/services/issues';
 import { getRepos } from '@/services/repos';
 import { useRunnerStatus } from '@/services/runnerStatus';
 import type { BulkResult, BulkRun, IssueList, IssueRow } from '@/services/types';
 import { nav } from '../inbox/navigation';
-import { columns, repos } from '../inbox/fixtures';
+import { columns, issue, repos } from '../inbox/fixtures';
 
 vi.mock('next/navigation', async () => (await import('../inbox/navigation')).navigationMock());
 vi.mock('@/services/issueList', () => ({ listIssues: vi.fn(), runBulk: vi.fn(), getBulkRun: vi.fn() }));
@@ -86,6 +87,34 @@ describe('IssueListView', () => {
         act(async () => {
             await vi.advanceTimersByTimeAsync(1_000);
         });
+
+    it('a click anywhere on a row switches the panel to that issue, and its checkbox only selects', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getIssue).mockResolvedValue(issue());
+        nav.set('issue=1');
+        render(
+            <main>
+                <IssueListView />
+            </main>,
+        );
+        await screen.findByRole('region', { name: /^Issue / });
+        const second = screen.getByRole('button', { name: 'Issue 2' }).closest('tr')!;
+        await user.click(within(second).getByText('garge-app #202'));
+        expect(nav.query.get('issue')).toBe('2');
+
+        // The checkbox cell only selects, also around the box, and a selection in a row opens nothing.
+        await user.click(within(screen.getByRole('button', { name: 'Issue 3' }).closest('tr')!).getAllByRole('cell')[0]);
+        expect(nav.query.get('issue')).toBe('2');
+        const third = within(screen.getByRole('button', { name: 'Issue 3' }).closest('tr')!).getByText('garge-app #203');
+        document.getSelection()!.selectAllChildren(third);
+        fireEvent.click(third);
+        expect(nav.query.get('issue')).toBe('2');
+        document.getSelection()!.removeAllRanges();
+
+        await user.click(within(second).getByRole('checkbox'));
+        expect(within(second).getByRole('checkbox')).toBeChecked();
+        expect(nav.query.get('issue')).toBe('2');
+    });
 
     it('bulk close returns at once and shows live progress', async () => {
         vi.mocked(listIssues).mockResolvedValue(list(ids(1, 44).map((id) => row(id))));

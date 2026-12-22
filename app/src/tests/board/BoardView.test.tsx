@@ -153,6 +153,38 @@ describe('BoardView', () => {
         expect(await screen.findByRole('region', { name: 'Issue garge-app #212' })).toBeInTheDocument();
     });
 
+    it('a click on empty board space closes the panel and focus returns to the card', async () => {
+        const user = userEvent.setup();
+        nav.set('issue=11');
+        render(
+            <main>
+                <BoardView />
+            </main>,
+        );
+        await screen.findByRole('region', { name: 'Issue garge-app #212' });
+        await user.click(screen.getByRole('heading', { name: 'Board' }));
+
+        expect(nav.query.get('issue')).toBeNull();
+        expect(screen.queryByRole('region', { name: /^Issue / })).toBeNull();
+        expect(screen.getByRole('button', { name: /Issue 11/ })).toHaveFocus();
+    });
+
+    it('a click on another card with the panel open switches to that issue', async () => {
+        const user = userEvent.setup();
+        nav.set('issue=11');
+        render(
+            <main>
+                <BoardView />
+            </main>,
+        );
+        await screen.findByRole('region', { name: 'Issue garge-app #212' });
+        nav.replace.mockClear();
+        await user.click(screen.getByRole('button', { name: /Issue 21/ }));
+
+        expect(nav.query.get('issue')).toBe('21');
+        expect(nav.replace).toHaveBeenCalledTimes(1);
+    });
+
     it('card shows pr progress while linked prs are open', async () => {
         vi.mocked(getBoard).mockResolvedValue(
             board([[card(11, { pullRequests: { merged: 1, total: 3 } }), card(12, { pullRequests: { merged: 1, total: 1 } }), card(13)], [], [], []]),

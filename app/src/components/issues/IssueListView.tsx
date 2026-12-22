@@ -13,6 +13,8 @@ import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { toggleIds } from '@/lib/selection';
 import { useBulkRunFollow } from '@/lib/useBulkRunFollow';
 import { useEscapeClose } from '@/lib/useEscapeClose';
+import { useOutsideClose } from '@/lib/useOutsideClose';
+import { usePanelLeave } from '@/lib/panelLeave';
 import { useStaleOnError } from '@/lib/useStaleOnError';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { issueFiltersToParams, parseIssueFilters, type IssueFilters } from '@/lib/issueFilters';
@@ -148,6 +150,7 @@ export function IssueListView() {
     const titles = useRef(new Map<number, HTMLButtonElement>());
     const panelRef = useRef<HTMLElement>(null);
     const headingRef = useRef<HTMLHeadingElement>(null);
+    const { leaveRef, afterLeave } = usePanelLeave(params.toString());
     const labelRequests = useRef(new Set<number>());
 
     // Only the newest request may show its answer, so a slow one never overwrites a later filter.
@@ -360,24 +363,30 @@ export function IssueListView() {
         setResults(null);
     };
 
-    const open = (row: IssueRow) => {
-        const next = new URLSearchParams(params.toString());
-        next.set('issue', String(row.id));
-        replaceUrl(next);
-        // On a phone the panel sits below the list.
-        requestAnimationFrame(() => panelRef.current?.scrollIntoView?.({ block: 'nearest' }));
-    };
+    const open = (row: IssueRow) =>
+        afterLeave(() => {
+            const next = new URLSearchParams(params.toString());
+            next.set('issue', String(row.id));
+            replaceUrl(next);
+            // On a phone the panel sits below the list.
+            requestAnimationFrame(() => panelRef.current?.scrollIntoView?.({ block: 'nearest' }));
+        });
 
-    const close = useCallback(() => {
-        const closed = issueParam;
-        const next = new URLSearchParams(params.toString());
-        next.delete('issue');
-        replaceUrl(next);
-        // Focus goes back to the title, or to the heading when the issue is not on this page.
-        ((closed !== null ? titles.current.get(closed) : undefined) ?? headingRef.current)?.focus();
-    }, [issueParam, params, replaceUrl]);
+    const close = useCallback(
+        () =>
+            afterLeave(() => {
+                const closed = issueParam;
+                const next = new URLSearchParams(params.toString());
+                next.delete('issue');
+                replaceUrl(next);
+                // Focus goes back to the title, or to the heading when the issue is not on this page.
+                ((closed !== null ? titles.current.get(closed) : undefined) ?? headingRef.current)?.focus();
+            }),
+        [issueParam, params, replaceUrl, afterLeave],
+    );
 
     useEscapeClose(issueParam !== null, close);
+    useOutsideClose(issueParam !== null, panelRef, close);
 
     const titleRef = useCallback((issueId: number, el: HTMLButtonElement | null) => {
         if (el) titles.current.set(issueId, el);
@@ -483,6 +492,7 @@ export function IssueListView() {
             {issueParam !== null && (
                 <IssuePanel
                     key={issueParam}
+                    leaveRef={leaveRef}
                     ref={panelRef}
                     issueId={issueParam}
                     signInHref={signInHref(returnTo)}

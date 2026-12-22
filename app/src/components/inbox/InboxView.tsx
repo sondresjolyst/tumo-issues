@@ -7,6 +7,8 @@ import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { storeShowTriaged, useStoredShowTriaged } from '@/lib/showTriagedStore';
 import { toggleIds } from '@/lib/selection';
 import { useEscapeClose } from '@/lib/useEscapeClose';
+import { useOutsideClose } from '@/lib/useOutsideClose';
+import { usePanelLeave } from '@/lib/panelLeave';
 import { useStaleOnError } from '@/lib/useStaleOnError';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { signInHref } from '@/lib/returnTo';
@@ -64,6 +66,7 @@ export function InboxView() {
     const openedFrom = useRef<number | null>(null);
     const panelRef = useRef<HTMLElement>(null);
     const headingRef = useRef<HTMLHeadingElement>(null);
+    const { leaveRef, afterLeave } = usePanelLeave(params.toString());
 
     const query = useMemo<InboxQuery>(
         () => ({ repoIds, hideBots, show, page: pageNo, includeTriaged: showTriaged }),
@@ -158,28 +161,34 @@ export function InboxView() {
         setTriaging(false);
     };
 
-    const open = (item: InboxItem) => {
-        openedFrom.current = item.id;
-        setParams({ issue: String(item.issueId) });
-        // On a phone the panel sits below the list.
-        requestAnimationFrame(() => panelRef.current?.scrollIntoView?.({ block: 'nearest' }));
-    };
+    const open = (item: InboxItem) =>
+        afterLeave(() => {
+            openedFrom.current = item.id;
+            setParams({ issue: String(item.issueId) });
+            // On a phone the panel sits below the list.
+            requestAnimationFrame(() => panelRef.current?.scrollIntoView?.({ block: 'nearest' }));
+        });
 
-    const close = useCallback(() => {
-        const closedIssue = issueParam;
-        const next = new URLSearchParams(params.toString());
-        next.delete('issue');
-        const qs = next.toString();
-        router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-        const fromRow = openedFrom.current !== null ? rowButtons.current.get(openedFrom.current) : undefined;
-        const fallback = data?.items.find((i) => i.issueId === closedIssue);
-        const row = fromRow ?? (fallback ? rowButtons.current.get(fallback.id) : undefined);
-        // With no row for the issue on this page, focus goes to the heading so it is not lost.
-        (row ?? headingRef.current)?.focus();
-        openedFrom.current = null;
-    }, [issueParam, params, pathname, router, data]);
+    const close = useCallback(
+        () =>
+            afterLeave(() => {
+                const closedIssue = issueParam;
+                const next = new URLSearchParams(params.toString());
+                next.delete('issue');
+                const qs = next.toString();
+                router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+                const fromRow = openedFrom.current !== null ? rowButtons.current.get(openedFrom.current) : undefined;
+                const fallback = data?.items.find((i) => i.issueId === closedIssue);
+                const row = fromRow ?? (fallback ? rowButtons.current.get(fallback.id) : undefined);
+                // With no row for the issue on this page, focus goes to the heading so it is not lost.
+                (row ?? headingRef.current)?.focus();
+                openedFrom.current = null;
+            }),
+        [issueParam, params, pathname, router, data, afterLeave],
+    );
 
     useEscapeClose(issueParam !== null, close);
+    useOutsideClose(issueParam !== null, panelRef, close);
 
     const rowRef = useCallback((id: number, el: HTMLButtonElement | null) => {
         if (el) rowButtons.current.set(id, el);
@@ -285,6 +294,7 @@ export function InboxView() {
             {issueParam !== null && (
                 <IssuePanel
                     key={issueParam}
+                    leaveRef={leaveRef}
                     ref={panelRef}
                     issueId={issueParam}
                     signInHref={signInHref(params.toString() ? `${pathname}?${params.toString()}` : pathname)}
