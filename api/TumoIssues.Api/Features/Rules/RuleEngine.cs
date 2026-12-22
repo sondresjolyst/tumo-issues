@@ -87,7 +87,7 @@ public sealed class RuleEngine(
 
         var since = now - EchoWindow;
         var pending = await db.OwnerWrites
-            .Where(w => w.IssueId == e.IssueId && w.Kind == kind && w.EchoPending && (w.Status == OwnerWriteStatus.Running || w.FinishedAt >= since))
+            .Where(w => w.IssueId == e.IssueId && w.Kind == kind && w.Origin == OwnerWriteOrigin.Rule && w.EchoPending && (w.Status == OwnerWriteStatus.Running || w.FinishedAt >= since))
             .OrderBy(w => w.Id)
             .ToListAsync(ct);
         if (pending.FirstOrDefault(w => same(w.Value)) is not { } echo)

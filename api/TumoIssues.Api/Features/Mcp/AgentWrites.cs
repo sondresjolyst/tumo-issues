@@ -31,6 +31,9 @@ public sealed class AgentWrites(AppDbContext db, IOwnerWriteSignal signal, Owner
 
     private const string Queued = "queued";
 
+    /// <summary>The first key of the per-issue comment lock, kept apart from other two-key advisory locks.</summary>
+    private const int CommentLockNamespace = 7_303_001;
+
     /// <summary>
     /// Queues one write and waits up to <see cref="McpToolOptions.WriteWait"/> for it to settle. A comment the agent
     /// already asked for in the last <see cref="RepeatWindow"/> answers with that write instead, so a retry never
@@ -40,8 +43,18 @@ public sealed class AgentWrites(AppDbContext db, IOwnerWriteSignal signal, Owner
     public async Task<AgentWriteResult> QueueAsync(OwnerWriteKind kind, long issueId, string? value, CancellationToken ct)
     {
         var now = time.GetUtcNow();
-        var earlier = kind == OwnerWriteKind.Comment ? await RepeatedCommentAsync(issueId, value, now, ct) : null;
-        var writeId = earlier ?? await AddAsync(kind, issueId, value, now, ct);
+        if (kind != OwnerWriteKind.Comment)
+            return await WaitAsync(await AddAsync(kind, issueId, value, now, ct), ct);
+
+        // Two identical calls at once would both miss the other's row. The lock makes the later one wait for the
+        // earlier one's commit and then find its row.
+        long writeId;
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({CommentLockNamespace}, {(int)(issueId ^ (issueId >> 32))})", ct);
+            writeId = await RepeatedCommentAsync(issueId, value, now, ct) ?? await AddAsync(kind, issueId, value, now, ct);
+            await transaction.CommitAsync(ct);
+        }
         return await WaitAsync(writeId, ct);
     }
 
@@ -100,18 +113,20 @@ public sealed class AgentWrites(AppDbContext db, IOwnerWriteSignal signal, Owner
         var timeout = options.Value.WriteWait;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var settled = timeout > TimeSpan.Zero ? waiter.WaitAsync(writeId, timeout, stop.Token) : null;
-        signal.Wake();
-        var result = await ReadAsync(writeId, ct);
-        if (settled is not null)
+        try
         {
-            if (result.Status == Queued)
+            signal.Wake();
+            var result = await ReadAsync(writeId, ct);
+            if (settled is null || result.Status != Queued)
+                return result;
+            await settled;
+            return await ReadAsync(writeId, ct);
+        }
+        finally
+        {
+            // A row that settled before the wait, or a read that threw, ends the wait rather than leave it to run out.
+            if (settled is { IsCompleted: false })
             {
-                await settled;
-                result = await ReadAsync(writeId, ct);
-            }
-            else
-            {
-                // The row already settled, so the wait is ended rather than left to run out.
                 await stop.CancelAsync();
                 try
                 {
@@ -122,7 +137,6 @@ public sealed class AgentWrites(AppDbContext db, IOwnerWriteSignal signal, Owner
                 }
             }
         }
-        return result;
     }
 
     private async Task<AgentWriteResult> ReadAsync(long writeId, CancellationToken ct)

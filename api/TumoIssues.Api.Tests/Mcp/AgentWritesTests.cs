@@ -1,5 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -87,6 +90,31 @@ public sealed class AgentWritesTests(ApiFactory factory, PostgresFixture postgre
     {
         await using var scope = factory.Services.CreateAsyncScope();
         return await Writes(scope.ServiceProvider, null).GetAsync(writeId, Ct);
+    }
+
+    /// <summary>Posts an <c>issues</c> webhook for the issue, as GitHub sends it, with the given labels.</summary>
+    private async Task IssueWebhookAsync(Issue issue, string action, DateTimeOffset updatedAt, params string[] labels)
+    {
+        var payload = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Webhooks", "Payloads", "issues-opened.json")))!;
+        payload["action"] = action;
+        payload["repository"]!["id"] = Repo.Id;
+        payload["repository"]!["name"] = Repo.Name;
+        payload["repository"]!["full_name"] = Repo.FullName;
+        payload["issue"]!["id"] = issue.Id;
+        payload["issue"]!["number"] = issue.Number;
+        payload["issue"]!["labels"] = new JsonArray([.. labels.Select(l => (JsonNode)new JsonObject { ["name"] = l, ["color"] = "ededed" })]);
+        payload["issue"]!["updated_at"] = updatedAt.ToString("O");
+        var body = payload.ToJsonString();
+        using var client = factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/github/webhook")
+        {
+            Content = new StringContent(body, Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("X-GitHub-Event", "issues");
+        request.Headers.Add("X-GitHub-Delivery", Guid.NewGuid().ToString());
+        request.Headers.Add("X-Hub-Signature-256", "sha256=" + Convert.ToHexStringLower(
+            HMACSHA256.HashData(Encoding.UTF8.GetBytes(ApiFactory.WebhookSecret), Encoding.UTF8.GetBytes(body))));
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(request, Ct)).StatusCode);
     }
 
     private List<RecordedRequest> RepoRequests() =>
@@ -231,8 +259,29 @@ public sealed class AgentWritesTests(ApiFactory factory, PostgresFixture postgre
         }));
 
         Assert.Equal("done", (await QueueAsync(OwnerWriteKind.AddLabel, issue.Id, "customer")).Status);
-
         Assert.Single(await _seed.WithDbAsync(db => db.RuleRuns.AsNoTracking().ToListAsync(Ct)));
+
+        // GitHub's echo of the same label comes later with a newer update time and runs the rule no second time.
+        await IssueWebhookAsync(issue, "labeled", T0.AddMinutes(1), "customer");
+
+        Assert.Equal(T0.AddMinutes(1), await _seed.WithDbAsync(db => db.Issues.Where(i => i.Id == issue.Id).Select(i => i.UpdatedAt).SingleAsync(Ct)));
+        Assert.Single(await _seed.WithDbAsync(db => db.RuleRuns.AsNoTracking().ToListAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Parallel_identical_agent_comments_make_one_write()
+    {
+        var issue = ReadSeed.Issue(Repo, 1);
+        await SeedAsync(issue);
+
+        var answers = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+        {
+            await using var scope = factory.Services.CreateAsyncScope();
+            return await Writes(scope.ServiceProvider, TimeSpan.Zero).QueueAsync(OwnerWriteKind.Comment, issue.Id, "Thanks", Ct);
+        }, Ct)));
+
+        var row = Assert.Single(await RowsAsync());
+        Assert.All(answers, a => Assert.Equal(row.Id, a.WriteId));
     }
 
     [Fact]
