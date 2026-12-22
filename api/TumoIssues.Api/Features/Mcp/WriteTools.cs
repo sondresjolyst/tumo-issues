@@ -78,17 +78,7 @@ public sealed class WriteTools(
         [Description("The issue whose card should be right below it in that column. Leave out both neighbours for the top.")] long? belowIssueId = null,
         CancellationToken ct = default)
     {
-        // The board puts a card without neighbours at the bottom, so the top is the place above the first card.
-        if (aboveIssueId is null && belowIssueId is null)
-        {
-            belowIssueId = await db.PlanItems
-                .Where(p => p.ColumnId == columnId && p.IssueId != issueId)
-                .OrderBy(p => p.Rank).ThenBy(p => p.IssueId)
-                .Select(p => (long?)p.IssueId)
-                .FirstOrDefaultAsync(ct);
-        }
-
-        var moved = await BoardEndpoints.MoveCardAsync(db, ranks, issueId, new CardMoveRequest(columnId, aboveIssueId, belowIssueId), ct);
+        var moved = await BoardEndpoints.MoveCardAsync(db, ranks, issueId, new CardMoveRequest(columnId, aboveIssueId, belowIssueId, Top: aboveIssueId is null && belowIssueId is null), ct);
         return moved.Code switch
         {
             null => ToolResults.Ok(moved.Value!),

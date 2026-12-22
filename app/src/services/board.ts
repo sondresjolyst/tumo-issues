@@ -8,6 +8,8 @@ export interface CardMoveRequest {
     columnId: number;
     aboveIssueId: number | null;
     belowIssueId: number | null;
+    /** Above every card in the column, also the ones a filter hides. The neighbours are then left out. */
+    top?: boolean;
 }
 
 export const getColumns = (): Promise<BoardColumn[]> =>

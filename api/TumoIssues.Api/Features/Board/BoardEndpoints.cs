@@ -18,8 +18,11 @@ public sealed record BoardLaneDto(long Id, string Name, BoardColumnRole Role, in
 
 public sealed record BoardDto(BoardLaneDto[] Columns, int OpenCount, int RepoCount);
 
-/// <summary>Where the owner dropped a card: between the two cards they saw, null at a column end.</summary>
-public sealed record CardMoveRequest(long ColumnId, long? AboveIssueId, long? BelowIssueId);
+/// <summary>
+/// Where the owner dropped a card: between the two cards they saw, null at a column end. <c>Top</c> puts it above
+/// every card in the column, also the ones a filter hides, and leaves the neighbours out.
+/// </summary>
+public sealed record CardMoveRequest(long ColumnId, long? AboveIssueId, long? BelowIssueId, bool Top = false);
 
 /// <summary>The board: open planned issues by column, and the owner's drag and drop moves.</summary>
 public sealed class BoardEndpoints : IEndpoint
@@ -135,6 +138,15 @@ public sealed class BoardEndpoints : IEndpoint
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         try
         {
+            if (request.Top)
+            {
+                var first = await db.PlanItems
+                    .Where(p => p.ColumnId == request.ColumnId && p.IssueId != issueId)
+                    .OrderBy(p => p.Rank).ThenBy(p => p.IssueId)
+                    .Select(p => (long?)p.IssueId)
+                    .FirstOrDefaultAsync(ct);
+                request = request with { AboveIssueId = null, BelowIssueId = first };
+            }
             var neighbourIds = new[] { request.AboveIssueId, request.BelowIssueId }.OfType<long>().ToArray();
             var neighbours = await db.PlanItems.Where(p => neighbourIds.Contains(p.IssueId) && p.ColumnId == request.ColumnId).ToListAsync(ct);
             if (neighbours.Count != neighbourIds.Distinct().Count())
