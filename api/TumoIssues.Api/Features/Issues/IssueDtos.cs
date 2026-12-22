@@ -9,6 +9,9 @@ public sealed record CommentDto(long Id, string AuthorLogin, bool AuthorIsBot, s
 /// <summary>The owner's private plan for an issue.</summary>
 public sealed record PlanDto(long ColumnId, long? PreviousColumnId, Priority Priority, string? Note, string Rank);
 
+/// <summary>A pull request that closes the issue. <see cref="State"/> is <c>open</c>, <c>merged</c> or <c>closed</c>.</summary>
+public sealed record LinkedPullRequestDto(int Number, string Title, string State, string HtmlUrl, string AuthorLogin);
+
 /// <summary>The issue with its comments. <see cref="Plan"/> is null until the issue has been planned.</summary>
 public sealed record IssueDetailDto(
     long Id,
@@ -24,4 +27,5 @@ public sealed record IssueDetailDto(
     string HtmlUrl,
     IssueLabelDto[] Labels,
     CommentDto[] Comments,
-    PlanDto? Plan);
+    PlanDto? Plan,
+    LinkedPullRequestDto[] LinkedPullRequests);

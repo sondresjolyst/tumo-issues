@@ -97,6 +97,34 @@ public sealed class BoardTests(ApiFactory factory) : IClassFixture<ApiFactory>, 
     }
 
     [Fact]
+    public async Task Board_card_shows_pr_progress_while_a_linked_pr_is_open()
+    {
+        var partly = ReadSeed.Issue(RepoA, 1);
+        var allMerged = ReadSeed.Issue(RepoA, 2);
+        var noPull = ReadSeed.Issue(RepoA, 3);
+        var onlyClosed = ReadSeed.Issue(RepoA, 4);
+        var mergedPull = ReadSeed.Issue(RepoA, 11, edit: i => (i.IsPullRequest, i.State, i.MergedAt) = (true, IssueState.Closed, T0));
+        var openPull = ReadSeed.Issue(RepoA, 12, edit: i => i.IsPullRequest = true);
+        var closedPull = ReadSeed.Issue(RepoA, 13, edit: i => (i.IsPullRequest, i.State) = (true, IssueState.Closed));
+        PullRequestLink Link(int pull, int issue) => new() { RepositoryId = RepoA.Id, PullRequestNumber = pull, IssueNumber = issue };
+        await _seed.SaveAsync(db =>
+        {
+            db.Repositories.Add(RepoA);
+            db.Issues.AddRange(partly, allMerged, noPull, onlyClosed, mergedPull, openPull, closedPull);
+            db.PlanItems.AddRange(Plan(partly, Next, "a"), Plan(allMerged, Next, "b"), Plan(noPull, Next, "c"), Plan(onlyClosed, Next, "d"));
+            db.PullRequestLinks.AddRange(Link(11, 1), Link(12, 1), Link(13, 1), Link(11, 2), Link(13, 4));
+        });
+
+        var board = await BoardAsync();
+
+        var cards = board.Columns[1].Cards.ToDictionary(c => c.Number);
+        Assert.Equal(new PullRequestProgressDto(1, 2), cards[1].PullRequests);
+        Assert.Null(cards[2].PullRequests);
+        Assert.Null(cards[3].PullRequests);
+        Assert.Null(cards[4].PullRequests);
+    }
+
+    [Fact]
     public async Task Board_filters_by_repos_labels_and_text()
     {
         var offline = ReadSeed.Issue(RepoA, 1, edit: i => (i.Title, i.Labels) = ("Works OFFLINE mode now", [new IssueLabel { Name = "Bug", Color = "d73a4a" }]));

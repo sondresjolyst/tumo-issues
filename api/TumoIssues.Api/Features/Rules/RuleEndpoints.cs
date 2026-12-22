@@ -72,6 +72,7 @@ public sealed class RuleEndpoints : IEndpoint
         app.MapGet("/api/rules", ListAsync);
         app.MapGet("/api/rules/{id:long}", GetAsync);
         app.MapPost("/api/rules", CreateAsync);
+        app.MapGet("/api/rules/{id:long}/runs", RunsAsync);
         app.MapPut("/api/rules/{id:long}", UpdateAsync);
         app.MapPut("/api/rules/{id:long}/enabled", SetEnabledAsync);
         app.MapDelete("/api/rules/{id:long}", DeleteAsync);
@@ -138,6 +139,36 @@ public sealed class RuleEndpoints : IEndpoint
     {
         var rule = await db.Rules.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct);
         return rule is null ? Results.NotFound() : Results.Ok(await DtoAsync(db, rule, clock.GetUtcNow(), ct));
+    }
+
+    private const int RunsShown = 20;
+
+    private static async Task<IResult> RunsAsync(long id, AppDbContext db, CancellationToken ct)
+    {
+        if (!await db.Rules.AnyAsync(r => r.Id == id, ct))
+            return Results.NotFound();
+        var runs = await db.RuleRuns.AsNoTracking()
+            .Where(r => r.RuleId == id)
+            .OrderByDescending(r => r.FiredAt).ThenByDescending(r => r.Id)
+            .Take(RunsShown)
+            .ToListAsync(ct);
+        var writeIds = runs.SelectMany(r => r.Steps).Select(s => s.OwnerWriteId).OfType<long>().Distinct().ToArray();
+        var writes = await db.OwnerWrites.AsNoTracking()
+            .Where(w => writeIds.Contains(w.Id))
+            .Select(w => new { w.Id, w.Status, w.Code })
+            .ToDictionaryAsync(w => w.Id, ct);
+
+        // The close rule keeps its comment text in the step, so the app shows it as a comment.
+        var closeRule = id == Rule.CloseRuleId;
+        RuleRunStepDto StepDto(RuleRunStep s)
+        {
+            var isComment = closeRule && s.Kind == RuleActionKind.PostSavedReply;
+            return s.OwnerWriteId is { } writeId && writes.TryGetValue(writeId, out var w)
+                ? new RuleRunStepDto(s.Kind, s.Value, w.Status.ToString(), w.Code, isComment)
+                : new RuleRunStepDto(s.Kind, s.Value, s.Status, s.Code, isComment);
+        }
+
+        return Results.Ok(runs.Select(r => new RuleRunDto(r.Id, r.RepoName, r.Number, r.IssueId, r.FiredAt, [.. r.Steps.Select(StepDto)])));
     }
 
     private static async Task<IResult> CreateAsync(

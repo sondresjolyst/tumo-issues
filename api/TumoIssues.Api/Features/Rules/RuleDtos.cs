@@ -11,6 +11,15 @@ public sealed record RuleRequest(
 
 public sealed record RuleEnabledRequest(bool Enabled);
 
+/// <summary>
+/// One action of a rule run. <see cref="Status"/> is the state of its GitHub write, or the step's own result when it
+/// wrote nothing. <see cref="ValueIsComment"/> is true when <see cref="Value"/> is the comment text itself and not a
+/// saved reply title.
+/// </summary>
+public sealed record RuleRunStepDto(RuleActionKind Kind, string? Value, string Status, string? Code, bool ValueIsComment);
+
+public sealed record RuleRunDto(long Id, string RepoName, int Number, long IssueId, DateTimeOffset FiredAt, RuleRunStepDto[] Steps);
+
 /// <summary>A rule with the number of times it acted in the last seven days.</summary>
 public sealed record RuleDto(
     long Id,

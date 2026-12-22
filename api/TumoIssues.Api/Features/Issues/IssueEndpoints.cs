@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
 
@@ -46,9 +47,15 @@ public sealed class IssueEndpoints : IEndpoint
             .Select(p => new PlanDto(p.ColumnId, p.PreviousColumnId, p.Priority, p.Note, p.Rank))
             .SingleOrDefaultAsync(ct);
 
+        var pulls = await LinkedPullRequests.For(db)
+            .Where(p => p.IssueId == id)
+            .OrderBy(p => p.Number)
+            .ToListAsync(ct);
+
         return new IssueDetailDto(
             row.Id, row.RepositoryId, row.RepoName, row.Number, row.Title, row.Body, row.State, row.AuthorLogin, row.AuthorIsBot,
             row.CreatedAt, row.HtmlUrl, row.Labels.Select(l => new IssueLabelDto(l.Name, l.Color)).ToArray(),
-            comments, plan);
+            comments, plan,
+            [.. pulls.Select(p => new LinkedPullRequestDto(p.Number, p.Title, LinkedPullRequests.StateName(p.State, p.MergedAt), p.HtmlUrl, p.AuthorLogin))]);
     }
 }

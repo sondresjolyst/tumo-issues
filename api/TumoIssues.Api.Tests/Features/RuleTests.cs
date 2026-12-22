@@ -111,6 +111,49 @@ public sealed class RuleTests(ApiFactory factory) : IClassFixture<ApiFactory>, I
     }
 
     [Fact]
+    public async Task Rule_runs_show_each_step_with_its_write_status()
+    {
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct));
+        var write = new OwnerWrite
+        {
+            Kind = OwnerWriteKind.Close, IssueId = 7, Status = OwnerWriteStatus.Failed, Code = "githubUnavailable",
+            CreatedAt = ReadSeed.T0, NotBefore = ReadSeed.T0,
+        };
+        var commentWrite = new OwnerWrite
+        {
+            Kind = OwnerWriteKind.Comment, IssueId = 7, Status = OwnerWriteStatus.Done, CreatedAt = ReadSeed.T0, NotBefore = ReadSeed.T0,
+        };
+        await _seed.SaveAsync(db => db.OwnerWrites.AddRange(commentWrite, write));
+        var older = new RuleRun { RuleId = Rule.CloseRuleId, EventKey = "old", IssueId = 6, RepoName = "repo", Number = 6, FiredAt = ReadSeed.T0.AddHours(-2) };
+        var newer = new RuleRun
+        {
+            RuleId = Rule.CloseRuleId, EventKey = "new", IssueId = 7, RepoName = "repo", Number = 7, FiredAt = ReadSeed.T0,
+            Steps =
+            [
+                new RuleRunStep { Kind = RuleActionKind.PostSavedReply, Value = "Closed by #12.", Status = "Queued", OwnerWriteId = commentWrite.Id },
+                new RuleRunStep { Kind = RuleActionKind.Close, Status = "Queued", OwnerWriteId = write.Id },
+                new RuleRunStep { Kind = RuleActionKind.MoveToColumn, Value = "Done", Status = "Unchanged" },
+            ],
+        };
+        await _seed.SaveAsync(db => db.RuleRuns.AddRange(older, newer));
+        using var client = await factory.SignedInClientAsync();
+
+        var runs = (await client.GetFromJsonAsync<RuleRunDto[]>($"/api/rules/{Rule.CloseRuleId}/runs", ReadSeed.Json, Ct))!;
+
+        Assert.Equal([newer.Id, older.Id], runs.Select(r => r.Id));
+        Assert.Equal(("repo", 7, 7L), (runs[0].RepoName, runs[0].Number, runs[0].IssueId));
+        Assert.Equal(
+            [
+                (RuleActionKind.PostSavedReply, "Closed by #12.", "Done", (string?)null, true),
+                (RuleActionKind.Close, null, "Failed", "githubUnavailable", false),
+                (RuleActionKind.MoveToColumn, "Done", "Unchanged", null, false),
+            ],
+            runs[0].Steps.Select(s => (s.Kind, s.Value, s.Status, s.Code, s.ValueIsComment)));
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/rules/999999/runs", Ct)).StatusCode);
+        await _seed.WithDbAsync(db => db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct));
+    }
+
+    [Fact]
     public async Task Rule_name_taken_ignoring_case_is_refused()
     {
         using var client = await factory.SignedInClientAsync();
