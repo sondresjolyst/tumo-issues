@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.4.0...app-v0.5.0) (2026-12-22)
+
+
+### Features
+
+* **api:** add an mcp server for agents to work issues as the owner ([#28](https://github.com/sondresjolyst/tumo-issues/issues/28)) ([c29f5fc](https://github.com/sondresjolyst/tumo-issues/commit/c29f5fc64c9a1eacec73cc9e8f8196cbd0ff06d9))
+
 ## [0.4.0](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.3.1...app-v0.4.0) (2026-12-22)
 
 
