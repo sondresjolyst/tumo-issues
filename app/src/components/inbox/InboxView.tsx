@@ -7,6 +7,7 @@ import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { storeShowTriaged, useStoredShowTriaged } from '@/lib/showTriagedStore';
 import { toggleIds } from '@/lib/selection';
 import { useEscapeClose } from '@/lib/useEscapeClose';
+import { useOutsideClose } from '@/lib/useOutsideClose';
 import { useStaleOnError } from '@/lib/useStaleOnError';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { signInHref } from '@/lib/returnTo';
@@ -180,6 +181,7 @@ export function InboxView() {
     }, [issueParam, params, pathname, router, data]);
 
     useEscapeClose(issueParam !== null, close);
+    useOutsideClose(issueParam !== null, panelRef, close);
 
     const rowRef = useCallback((id: number, el: HTMLButtonElement | null) => {
         if (el) rowButtons.current.set(id, el);

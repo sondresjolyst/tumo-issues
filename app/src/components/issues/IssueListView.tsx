@@ -13,6 +13,7 @@ import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { toggleIds } from '@/lib/selection';
 import { useBulkRunFollow } from '@/lib/useBulkRunFollow';
 import { useEscapeClose } from '@/lib/useEscapeClose';
+import { useOutsideClose } from '@/lib/useOutsideClose';
 import { useStaleOnError } from '@/lib/useStaleOnError';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { issueFiltersToParams, parseIssueFilters, type IssueFilters } from '@/lib/issueFilters';
@@ -378,6 +379,7 @@ export function IssueListView() {
     }, [issueParam, params, replaceUrl]);
 
     useEscapeClose(issueParam !== null, close);
+    useOutsideClose(issueParam !== null, panelRef, close);
 
     const titleRef = useCallback((issueId: number, el: HTMLButtonElement | null) => {
         if (el) titles.current.set(issueId, el);

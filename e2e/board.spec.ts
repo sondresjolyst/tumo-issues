@@ -106,6 +106,71 @@ test('cards move by mouse and keyboard, and filters and the panel work', async (
     await shoot(page, 'board-filtered');
 });
 
+test('a click on empty board space closes the panel, a click on a card switches it, and a drag keeps it', async ({ page }) => {
+    // Every URL the board writes, so a switch that closes and reopens the panel shows up.
+    await page.addInitScript(() => {
+        const urls: string[] = [];
+        (window as unknown as { __urls: string[] }).__urls = urls;
+        const replace = history.replaceState.bind(history);
+        history.replaceState = (data, unused, url) => {
+            urls.push(String(url));
+            replace(data, unused, url);
+        };
+    });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/board?issue=9101');
+    const first = page.getByRole('region', { name: 'Issue alpha #1' });
+    await expect(first.getByRole('heading', { name: 'The export button does nothing' })).toBeVisible();
+    const shots = process.env.E2E_SCREENSHOT_DIR;
+    if (shots) await page.screenshot({ path: join(shots, 'outside-click-board-open-1280.png') });
+
+    // A click on another card switches the panel without closing it first.
+    await card(lane(page, 'Inbox'), 'Plan the next release').click();
+    await expect(page).toHaveURL(/[?&]issue=9102/);
+    const second = page.getByRole('region', { name: 'Issue alpha #2' });
+    await expect(second.getByRole('heading', { name: 'Plan the next release' })).toBeVisible();
+    const urls = await page.evaluate(() => (window as unknown as { __urls: string[] }).__urls);
+    expect(urls.filter((u) => !/[?&]issue=/.test(u))).toEqual([]);
+
+    // A mouse drag of a card, and one over empty space, keep the panel open.
+    const held = card(lane(page, 'Inbox'), 'Cannot save my settings');
+    const box = (await held.boundingBox())!;
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.move(at.x, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 40, at.y + 60, { steps: 8 });
+    await page.mouse.move(at.x, at.y, { steps: 8 });
+    await page.mouse.up();
+    const main = (await page.locator('main').boundingBox())!;
+    await page.mouse.move(main.x + 12, main.y + 300);
+    await page.mouse.down();
+    await page.mouse.move(main.x + 200, main.y + 320, { steps: 8 });
+    await page.mouse.up();
+    await expect(page).toHaveURL(/[?&]issue=9102/);
+    await expect(second).toBeVisible();
+
+    // A click on the gap between two lanes closes it, and focus goes back to the card.
+    const inbox = (await lane(page, 'Inbox').boundingBox())!;
+    await page.mouse.click(inbox.x + inbox.width + 8, inbox.y + 40);
+    await expect(page).not.toHaveURL(/issue=/);
+    await expect(second).toHaveCount(0);
+    await expect(card(lane(page, 'Inbox'), 'Plan the next release')).toBeFocused();
+    if (shots) await page.screenshot({ path: join(shots, 'outside-click-board-closed-1280.png') });
+
+    // The padding around the board counts too.
+    await card(lane(page, 'Inbox'), 'Plan the next release').click();
+    await expect(second).toBeVisible();
+    await page.mouse.click(main.x + 12, main.y + 300);
+    await expect(page).not.toHaveURL(/issue=/);
+
+    // On a phone the panel covers the whole board, so it only closes with its button or Escape.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/board?issue=9102');
+    await expect(second.getByRole('heading', { name: 'Plan the next release' })).toBeVisible();
+    if (shots) await page.screenshot({ path: join(shots, 'outside-click-board-open-390.png') });
+    await page.setViewportSize({ width: 1280, height: 900 });
+});
+
 test('a closed issue moves to Done within one poll and back when reopened', async ({ page }) => {
     await page.clock.install();
     await page.goto('/board');

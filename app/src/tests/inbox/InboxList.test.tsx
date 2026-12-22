@@ -203,6 +203,28 @@ describe('InboxView', () => {
         expect(screen.queryByRole('region', { name: /Issue/ })).toBeNull();
     });
 
+    it('a click on the list area outside the panel closes it and focus returns to the row', async () => {
+        const user = userEvent.setup();
+        render(
+            <main>
+                <UntriagedProvider refresh={refreshBadge}>
+                    <InboxView />
+                </UntriagedProvider>
+            </main>,
+        );
+        const row = await screen.findByRole('button', { name: /Sensor shows offline/ });
+        await user.click(row);
+        await screen.findByRole('region', { name: 'Issue garge-app #212' });
+
+        // A filter is a control and keeps the panel open.
+        await user.click(screen.getByRole('switch', { name: 'Hide bots' }));
+        expect(nav.query.get('issue')).toBe('11');
+
+        await user.click(screen.getByRole('heading', { name: 'Inbox' }));
+        expect(nav.query.get('issue')).toBeNull();
+        expect(row).toHaveFocus();
+    });
+
     it('escape moves focus to the heading when the issue has no row on this page', async () => {
         const user = userEvent.setup();
         vi.mocked(getIssue).mockResolvedValue(issue({ id: 99, number: 7 }));

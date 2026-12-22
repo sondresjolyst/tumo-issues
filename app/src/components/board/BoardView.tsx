@@ -12,6 +12,7 @@ import { actionErrorText, errorCode, PLAN_CONFLICT } from '@/lib/actionErrors';
 import { forgetOtherFolds, readFolded, storeFolded } from '@/lib/foldedColumns';
 import { storeHideBots, useStoredHideBots } from '@/lib/hideBotsStore';
 import { useEscapeClose } from '@/lib/useEscapeClose';
+import { useOutsideClose } from '@/lib/useOutsideClose';
 import { useStaleOnError } from '@/lib/useStaleOnError';
 import { useVisiblePolling } from '@/lib/useVisiblePolling';
 import { issueFiltersToParams, parseIssueFilters, type IssueFilters } from '@/lib/issueFilters';
@@ -88,6 +89,7 @@ export function BoardView() {
     const moving = useRef(0);
     const cards = useRef(new Map<number, HTMLButtonElement>());
     const headingRef = useRef<HTMLHeadingElement>(null);
+    const panelRef = useRef<HTMLDivElement>(null);
 
     // The folded columns, read from storage once per column when a load first shows it.
     const [folds, setFolds] = useState<Record<number, boolean>>({});
@@ -182,6 +184,7 @@ export function BoardView() {
     }, [issueParam, params, replaceUrl]);
 
     useEscapeClose(issueParam !== null, close);
+    useOutsideClose(issueParam !== null, panelRef, close);
 
     const cardRef = useCallback((issueId: number, el: HTMLButtonElement | null) => {
         if (el) cards.current.set(issueId, el);
@@ -362,7 +365,10 @@ export function BoardView() {
                 )}
 
                 {issueParam !== null && (
-                    <div className="fixed inset-y-0 right-0 z-30 flex w-full flex-col overflow-y-auto bg-white [&>section]:min-[1140px]:self-stretch shadow-[0_0_32px_rgba(17,24,39,.18)] min-[780px]:w-[520px]">
+                    <div
+                        ref={panelRef}
+                        className="fixed inset-y-0 right-0 z-30 flex w-full flex-col overflow-y-auto bg-white [&>section]:min-[1140px]:self-stretch shadow-[0_0_32px_rgba(17,24,39,.18)] min-[780px]:w-[520px]"
+                    >
                         <IssuePanel
                             key={issueParam}
                             issueId={issueParam}
