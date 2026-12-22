@@ -90,7 +90,11 @@ owner = app.Services.GetRequiredService<IOptionsMonitor<OwnerOptions>>();
 
 await app.Services.MigrateAppKitDatabaseAsync<AppDbContext>(app.Configuration);
 await using (var scope = app.Services.CreateAsyncScope())
-    await PullRequestLinks.RebuildAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), CancellationToken.None);
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await PullRequestLinks.RebuildAsync(db, CancellationToken.None);
+    await OwnerIssueBackfill.RunAsync(db, owner.CurrentValue, CancellationToken.None);
+}
 
 app.UseAppKitForwardedHeaders();
 app.UseExceptionHandler();

@@ -67,8 +67,8 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
             .FirstOrDefaultAsync(ct);
 
     /// <summary>
-    /// Stores an issue or pull request. <paramref name="isNew"/> says it was just opened, so it fires issue opened and,
-    /// unless the owner opened it, goes to the inbox.
+    /// Stores an issue or pull request. <paramref name="isNew"/> says it was just opened, so it fires issue opened and
+    /// goes to the inbox, whoever opened it.
     /// </summary>
     public async Task UpsertIssueAsync(GhIssue issue, long repositoryId, bool isNew, CancellationToken ct)
     {
@@ -95,7 +95,7 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
             if (!stored.IsPullRequest && stored.State == IssueState.Open)
                 db.PlanItems.Add(await NewPlanItemAsync(stored.Id, ct));
             db.Issues.Add(stored);
-            if (isNew && !actor.IsOwner && !stored.IsPullRequest)
+            if (isNew && !stored.IsPullRequest)
                 db.InboxEntries.Add(actor.InboxEntry(stored.Id, null, InboxKind.IssueOpened, issue.CreatedAt));
             if (isNew && !stored.IsPullRequest)
                 ReportOpened(stored.Id);
@@ -104,12 +104,12 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
         {
             // A comment delivered before its issue's opened event stores the issue without an entry, so the entry
             // is added now. It is checked with a query, because a unique violation would roll back the whole delivery.
-            if (isNew && !actor.IsOwner && !stored.IsPullRequest && !issue.IsPullRequest
+            if (isNew && !stored.IsPullRequest && !issue.IsPullRequest
                 && !await db.InboxEntries.AnyAsync(e => e.IssueId == stored.Id && e.CommentId == null, ct))
             {
                 db.InboxEntries.Add(actor.InboxEntry(stored.Id, null, InboxKind.IssueOpened, issue.CreatedAt));
                 await db.SaveChangesAsync(ct);
-                // Only here with the entry, because the owner's issues get none and would fire on every catch-up that lists them.
+                // Only with the entry, so a catch-up that lists the issue again does not report it again.
                 ReportOpened(stored.Id);
             }
 

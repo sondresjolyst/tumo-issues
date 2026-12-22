@@ -272,9 +272,8 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
         Assert.Equal([IssueIdOf(1), IssueIdOf(2), IssueIdOf(3)], (await RunsAsync()).Select(r => r.IssueId));
         Assert.Equal(start.AddHours(3), await QueryAsync(db => db.SyncStates.Where(s => s.RepositoryId == RepoA).Select(s => s.LastSyncedAt).SingleAsync(Ct)));
 
-        // The owner's issue, stored meanwhile by a labeled webhook. What the failed try reported is gone with it.
-        var ownerIssue = ListedIssue(4, new GhUser(FakeGitHub.Owner.Id, FakeGitHub.Owner.Login, "User"));
-        Assert.True(await CatchUpRacingAsync(new IssueStoredMeanwhile(factory.ConnectionString, ownerIssue, null), start.AddHours(4)));
+        // An issue stored meanwhile with its entry, by a webhook that ran no rule. What the failed try reported is gone with it.
+        Assert.True(await CatchUpRacingAsync(new IssueStoredMeanwhile(factory.ConnectionString, ListedIssue(4), null, withEntry: true), start.AddHours(4)));
         Assert.Equal([IssueIdOf(1), IssueIdOf(2), IssueIdOf(3)], (await RunsAsync()).Select(r => r.IssueId));
     }
 
@@ -442,7 +441,7 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
     /// and rule run come along, as an <c>issues opened</c> delivery handled at the same moment would store them.
     /// Without, it is the issue alone, as an <c>issues labeled</c> delivery would store it.
     /// </summary>
-    private sealed class IssueStoredMeanwhile(string connectionString, GhIssue issue, long? ruleId) : SaveChangesInterceptor
+    private sealed class IssueStoredMeanwhile(string connectionString, GhIssue issue, long? ruleId, bool withEntry = false) : SaveChangesInterceptor
     {
         public GhIssue Listed => issue;
 
@@ -471,7 +470,7 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
                     HtmlUrl = issue.HtmlUrl,
                     LastOtherActivityAt = issue.CreatedAt,
                 });
-                if (ruleId is { } rule)
+                if (ruleId is not null || withEntry)
                 {
                     other.InboxEntries.Add(new InboxEntry
                     {
@@ -482,6 +481,9 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
                         OccurredAt = issue.CreatedAt,
                         TriagedAt = issue.CreatedAt,
                     });
+                }
+                if (ruleId is { } rule)
+                {
                     other.RuleRuns.Add(new RuleRun
                     {
                         RuleId = rule,
