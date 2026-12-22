@@ -50,10 +50,14 @@ interface PageRun {
     finished: number;
 }
 
-/** Results of a run, and the filter they belong to. They show only on that filter. */
+/**
+ * Results of a run, and the filter they belong to. They show only on that filter. Once the run has ended, `missed`
+ * holds the issues that failed or were not tried.
+ */
 interface ShownResults {
     filterKey: string;
     named: NamedBulkResult[];
+    missed: number[] | null;
 }
 
 /** One named result per chosen issue. A closed issue left out of a move says why, and an issue the answer lacks was not tried. */
@@ -171,24 +175,29 @@ export function IssueListView() {
     // The run whose results show, so a run that finishes after a later action leaves that action's results alone.
     const shown = useRef<ShownRun | null>(kept && { runId: kept.runId, filterKey: kept.filterKey, rows: kept.rows });
     const latestQuery = useRef(query);
-    const latestFilterKey = useRef(filterKey);
     useEffect(() => {
         latestQuery.current = query;
-        latestFilterKey.current = filterKey;
-    }, [query, filterKey]);
+    }, [query]);
 
     const showResults = useCallback((named: NamedBulkResult[], key: string) => {
-        setResults({ filterKey: key, named });
+        setResults({ filterKey: key, named, missed: null });
         if (named.some((r) => r.code === GITHUB_SIGN_IN_NEEDED)) setGithubSignInNeeded(true);
     }, []);
 
-    /**
-     * Issues that failed or were not tried stay selected, so the owner can try them again. Only on the filter the
-     * run ran on, so a run never selects issues for another list.
-     */
+    /** Keeps the issues of an ended run that failed or were not tried, for the effect below to select. */
     const keepMissed = useCallback((named: NamedBulkResult[], key: string) => {
-        if (key === latestFilterKey.current) setSelected(new Set(named.filter((r) => !isDone(r)).map((r) => r.issueId)));
+        const missed = named.filter((r) => !isDone(r)).map((r) => r.issueId);
+        setResults((current) => (current?.filterKey === key ? { ...current, missed } : current));
     }, []);
+
+    // The missed issues are selected on the filter the run ran on, also on the way back to it, so the owner can try
+    // them again. A run never selects issues for another list. It is set while rendering, when the results or the
+    // filter changed.
+    const [seen, setSeen] = useState({ results, filterKey });
+    if (seen.results !== results || seen.filterKey !== filterKey) {
+        setSeen({ results, filterKey });
+        if (results?.missed && results.filterKey === filterKey) setSelected(new Set(results.missed));
+    }
 
     // Follows the page's GitHub run until no issue is pending, and reloads the list as issues finish.
     const runId = pageRun?.id ?? restoredId;

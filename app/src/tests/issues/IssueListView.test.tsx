@@ -267,6 +267,32 @@ describe('IssueListView', () => {
         await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Select garge-app #202' })).toBeChecked());
     });
 
+    it('a run that ends on another filter selects its missed issues on the way back', async () => {
+        vi.mocked(listIssues).mockImplementation(async (q) => (q.state === 'closed' ? list([row(2), row(4)]) : list([row(1), row(2), row(3)])));
+        vi.mocked(runBulk).mockResolvedValue(bulkRun(9, [item(1, 'Pending'), item(2, 'Pending'), item(3, 'Pending')]));
+        vi.mocked(getBulkRun).mockResolvedValue(bulkRun(9, [item(1, 'Done'), item(2, 'Pending'), item(3, 'Pending')]));
+        const user = timedUser();
+        render(<IssueListView />);
+        await screen.findByText('Issue 1');
+        await user.click(screen.getByRole('checkbox', { name: 'Select all on this page' }));
+        await user.click(screen.getByRole('button', { name: 'Close' }));
+        await screen.findByTitle('Closing: 1 of 3');
+
+        // The run ends with issue 2 failed while the closed issues show.
+        await user.selectOptions(screen.getByRole('combobox', { name: 'State' }), 'closed');
+        await screen.findByText('Issue 4');
+        vi.mocked(getBulkRun).mockResolvedValue(bulkRun(9, [item(1, 'Done'), item(2, 'Failed', 'githubForbidden'), item(3, 'Done')]));
+        await nextPoll();
+        await waitFor(() => expect(screen.queryByTitle(/Closing/)).toBeNull());
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.getByRole('checkbox', { name: 'Select garge-app #202' })).not.toBeChecked();
+
+        await user.selectOptions(screen.getByRole('combobox', { name: 'State' }), 'open');
+        await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Done for 2 of 3 issues.'));
+        await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Select garge-app #202' })).toBeChecked());
+        expect(screen.getByRole('checkbox', { name: 'Select garge-app #201' })).not.toBeChecked();
+    });
+
     it('a dismissed run does not show again on return', async () => {
         vi.mocked(runBulk).mockResolvedValue(bulkRun(9, [item(1, 'Done'), item(2, 'Done'), item(3, 'Done')]));
         const user = userEvent.setup();
