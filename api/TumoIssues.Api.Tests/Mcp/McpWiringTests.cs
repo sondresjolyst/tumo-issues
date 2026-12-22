@@ -54,6 +54,19 @@ public sealed class McpWiringTests : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Api_with_an_mcp_token_answers_401()
+    {
+        var token = await McpTestClient.ConnectAsync(_factory, ReadWrite);
+        using var client = _factory.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/inbox");
+        request.Headers.Authorization = new("Bearer", token);
+
+        var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Login_page_offers_github_and_no_password()
     {
         using var browser = McpTestClient.Browser(_factory, "nb");
