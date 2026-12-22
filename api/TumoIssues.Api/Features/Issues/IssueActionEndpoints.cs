@@ -80,17 +80,28 @@ public sealed partial class IssueActionEndpoints : IEndpoint
 
     private static async Task<IResult> PlanAsync(long id, PlanRequest request, AppDbContext db, BoardRanks ranks, CancellationToken ct)
     {
-        if (await FindTargetAsync(db, id, ct) is null)
-            return Results.NotFound();
+        var saved = await SavePlanAsync(db, ranks, id, request, ct);
+        return saved.Value is { } plan ? Results.Ok(plan) : Outcome.Refusal(saved.Code!);
+    }
 
-        var plan = await db.PlanItems.SingleOrDefaultAsync(p => p.IssueId == id, ct);
+    /// <summary>
+    /// Saves the plan of a valid <paramref name="request"/>. A new card or a changed column goes to the top of the
+    /// column, and an empty note clears it. Refuses with <c>notFound</c> for an issue that is not listed and
+    /// <c>planConflict</c> when the plan or its column changed at the same moment.
+    /// </summary>
+    public static async Task<Outcome<PlanDto>> SavePlanAsync(AppDbContext db, BoardRanks ranks, long issueId, PlanRequest request, CancellationToken ct)
+    {
+        if (await FindTargetAsync(db, issueId, ct) is null)
+            return Outcome<PlanDto>.Fail(Outcome.NotFound);
+
+        var plan = await db.PlanItems.SingleOrDefaultAsync(p => p.IssueId == issueId, ct);
         // A new plan item counts as a changed column, so both go to the top of the chosen column.
         if (plan is null || plan.ColumnId != request.ColumnId)
         {
             var rank = await ranks.TopOfAsync(request.ColumnId, ct);
             if (plan is null)
             {
-                plan = new PlanItem { IssueId = id };
+                plan = new PlanItem { IssueId = issueId };
                 db.PlanItems.Add(plan);
             }
             plan.PreviousColumnId = null;
@@ -106,14 +117,14 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         catch (DbUpdateException ex) when (ex is DbUpdateConcurrencyException || UniqueViolationRetry.ConstraintOf(ex) is not null)
         {
             // The plan changed meanwhile, or its first save raced with the sync adding the same plan, so the owner saves again.
-            return Results.Json(new { code = "planConflict" }, statusCode: StatusCodes.Status409Conflict);
+            return Outcome<PlanDto>.Fail(Outcome.PlanConflict);
         }
         catch (DbUpdateException ex) when (UniqueViolationRetry.IsForeignKeyViolation(ex))
         {
             // The column was deleted meanwhile, so the owner saves again.
-            return Results.Json(new { code = "planConflict" }, statusCode: StatusCodes.Status409Conflict);
+            return Outcome<PlanDto>.Fail(Outcome.PlanConflict);
         }
-        return Results.Ok(new PlanDto(plan.ColumnId, plan.PreviousColumnId, plan.Priority, plan.Note, plan.Rank));
+        return Outcome<PlanDto>.Ok(new PlanDto(plan.ColumnId, plan.PreviousColumnId, plan.Priority, plan.Note, plan.Rank));
     }
 
     private static async Task<IResult> CommentAsync(

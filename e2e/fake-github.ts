@@ -197,7 +197,8 @@ function validAppJwt(bearer: string | undefined, publicKey: KeyObject): boolean 
     return parsed.iss === appId && typeof parsed.exp === 'number' && parsed.exp > now && parsed.exp - (parsed.iat ?? 0) <= 600;
 }
 
-export async function startFakeGitHub(options: { clientSecret: string; appOrigin: string; port?: number }): Promise<FakeGitHub> {
+/** The web app signs in on appOrigin, the MCP sign-in pages on apiOrigin. Both are callback origins of the GitHub App. */
+export async function startFakeGitHub(options: { clientSecret: string; appOrigin: string; apiOrigin: string; port?: number }): Promise<FakeGitHub> {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const privatePem = privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
 
@@ -339,7 +340,8 @@ export async function startFakeGitHub(options: { clientSecret: string; appOrigin
             const redirectUri = url.searchParams.get('redirect_uri') ?? '';
             const state = url.searchParams.get('state') ?? '';
             const challenge = url.searchParams.get('code_challenge') ?? '';
-            if (url.searchParams.get('client_id') !== clientId || !redirectUri.startsWith(`${options.appOrigin}/`)
+            const callbackOrigin = [options.appOrigin, options.apiOrigin].some((origin) => redirectUri.startsWith(`${origin}/`));
+            if (url.searchParams.get('client_id') !== clientId || !callbackOrigin
                 || url.searchParams.get('code_challenge_method') !== 'S256' || !challenge || !state) {
                 return send(res, 400, '<!doctype html><title>Bad request</title><p>The authorize request is not valid.</p>');
             }

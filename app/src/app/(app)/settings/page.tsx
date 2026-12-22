@@ -1,5 +1,6 @@
 import { BotSettings } from '@/components/settings/BotSettings';
 import { ColumnSettings } from '@/components/settings/ColumnSettings';
+import { McpSettings } from '@/components/settings/McpSettings';
 import { SavedReplySettings } from '@/components/settings/SavedReplySettings';
 
 export default function SettingsPage() {
@@ -9,6 +10,7 @@ export default function SettingsPage() {
             <ColumnSettings />
             <SavedReplySettings />
             <BotSettings />
+            <McpSettings />
         </div>
     );
 }

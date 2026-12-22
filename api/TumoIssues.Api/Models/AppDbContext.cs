@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using SjolystInnovation.AppKit.Auth;
+using SjolystInnovation.AppKit.Mcp;
 
 namespace TumoIssues.Api.Models;
 
@@ -33,6 +34,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
     {
         base.OnModelCreating(builder);
         builder.AddAppKitRefreshTokens<User>();
+        builder.UseAppKitMcp();
         builder.Entity<User>().HasIndex(u => u.GitHubId).IsUnique();
 
         builder.Entity<Repository>(e =>
@@ -150,6 +152,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
         {
             e.Property(w => w.Kind).HasConversion<string>();
             e.Property(w => w.Status).HasConversion<string>();
+            e.Property(w => w.Origin).HasConversion<string>();
             e.HasIndex(w => new { w.Status, w.NotBefore, w.Id });
             e.HasIndex(w => new { w.BulkRunId, w.Position });
             e.HasOne<BulkRun>().WithMany().HasForeignKey(w => w.BulkRunId).OnDelete(DeleteBehavior.Cascade);

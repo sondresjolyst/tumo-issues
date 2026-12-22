@@ -51,7 +51,8 @@ public sealed class ColumnEndpoints : IEndpoint
     private static async Task<IResult> ListAsync(AppDbContext db, TimeProvider clock, CancellationToken ct) =>
         Results.Ok(await ListDtosAsync(db, clock, ct));
 
-    private static async Task<BoardColumnDto[]> ListDtosAsync(AppDbContext db, TimeProvider clock, CancellationToken ct)
+    /// <summary>The columns in order with the number of cards the board shows in each.</summary>
+    public static async Task<BoardColumnDto[]> ListDtosAsync(AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var counts = await (
             from s in BoardEndpoints.ShownCards(db, Visibility.ListedIssues(db), clock.GetUtcNow() - BoardEndpoints.ClosedShownFor)

@@ -82,9 +82,12 @@ public sealed class InboxEndpoints : IEndpoint
     }
 
     private static async Task<IResult> GetAsync(
-        [AsParameters] InboxQuery query, AppDbContext db, IOptionsMonitor<OwnerOptions> owner, CancellationToken ct)
+        [AsParameters] InboxQuery query, AppDbContext db, IOptionsMonitor<OwnerOptions> owner, CancellationToken ct) =>
+        Results.Ok(await LoadPageAsync(db, owner.CurrentValue.AllowedUserIds, query, ct));
+
+    /// <summary>One page of the inbox for a valid <paramref name="query"/>. <paramref name="ownerIds"/> are never first-time actors.</summary>
+    public static async Task<InboxPageDto> LoadPageAsync(AppDbContext db, long[] ownerIds, InboxQuery query, CancellationToken ct)
     {
-        var ownerIds = owner.CurrentValue.AllowedUserIds;
         _ = TryParseIds(query.RepoIds, out var repoIds);
         var page = query.Page ?? 1;
         var hideBots = query.HideBots ?? false;
@@ -145,15 +148,21 @@ public sealed class InboxEndpoints : IEndpoint
             r.Kind == InboxKind.IssueOpened || r.Body is null ? null : Excerpt.From(r.Body),
             r.Labels.Select(l => new IssueLabelDto(l.Name, l.Color)).ToArray(), r.OccurredAt, r.Triaged)).ToArray();
 
-        return Results.Ok(new InboxPageDto(items, untriagedCount, repoCount, page, PageSize, total));
+        return new InboxPageDto(items, untriagedCount, repoCount, page, PageSize, total);
     }
 
     private static async Task<IResult> TriageAsync(TriageRequest request, AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
-        var now = clock.GetUtcNow();
-        await db.InboxEntries
-            .Where(e => request.Ids.Contains(e.Id) && e.TriagedAt == null)
-            .ExecuteUpdateAsync(s => s.SetProperty(e => e.TriagedAt, now), ct);
+        await TriageEntriesAsync(db, clock, request.Ids, ct);
         return Results.NoContent();
+    }
+
+    /// <summary>Marks the untriaged entries among <paramref name="ids"/> triaged and returns how many changed.</summary>
+    public static Task<int> TriageEntriesAsync(AppDbContext db, TimeProvider clock, long[] ids, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        return db.InboxEntries
+            .Where(e => ids.Contains(e.Id) && e.TriagedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.TriagedAt, now), ct);
     }
 }

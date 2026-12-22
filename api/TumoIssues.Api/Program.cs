@@ -9,6 +9,7 @@ using SjolystInnovation.AppKit.Auth;
 using SjolystInnovation.AppKit.GitHub;
 using SjolystInnovation.AppKit.Hosting;
 using TumoIssues.Api.Features.Board;
+using TumoIssues.Api.Features.Mcp;
 using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.Features.Webhooks;
 using TumoIssues.Api.GitHub;
@@ -44,6 +45,7 @@ builder.Services.AddScoped<IssueWriter>();
 builder.Services.AddScoped<RuleEvents>();
 builder.Services.AddScoped<CloseRule>();
 builder.Services.AddScoped<RuleEngine>();
+builder.Services.AddSingleton<OwnerWriteWaiter>();
 builder.Services.AddSingleton<OwnerWriteRunner>();
 builder.Services.AddSingleton<IOwnerWriteSignal>(sp => sp.GetRequiredService<OwnerWriteRunner>());
 builder.Services.AddHostedService<OwnerWriteService>();
@@ -72,6 +74,9 @@ IOptionsMonitor<OwnerOptions>? owner = null;
 bool IsActive(User user) => !user.IsDeleted && owner!.CurrentValue.IsOwner(user.GitHubId);
 
 builder.Services.AddAppKitJwtBearer<User>(IsActive);
+builder.Services.AddTumoIssuesMcp(builder.Configuration, IsActive);
+builder.Services.Configure<McpToolOptions>(builder.Configuration.GetSection("McpTools"));
+builder.Services.AddScoped<AgentWrites>();
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 
@@ -105,9 +110,10 @@ app.UseAppKitHttps();
 app.UseRouting();
 app.UseAppKitRequestLogging();
 app.UseCors();
+// Before authentication, so the limits also reach /oauth/token, which OpenIddict answers there.
+app.UseAppKitRateLimiting();
 app.UseAuthentication();
 app.UseAuthorization();
-app.UseAppKitRateLimiting();
 app.UseAppKitBadRequests();
 
 app.MapEndpoints();
@@ -119,6 +125,7 @@ app.MapAppKitAuth<User, AppDbContext>(configure: o =>
     })
     .MapAppKitExternalSignIn<User, AppDbContext>()
     .AddEndpointFilter<SignInWakeFilter>();
+app.MapTumoIssuesMcp();
 app.MapAppKitHealthChecks();
 
 await app.RunAsync();

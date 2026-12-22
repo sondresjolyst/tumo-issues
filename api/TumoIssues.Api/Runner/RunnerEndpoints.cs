@@ -14,9 +14,12 @@ public sealed class RunnerEndpoints : IEndpoint
 {
     public void Map(IEndpointRouteBuilder app) => app.MapGet("/api/runner", GetAsync);
 
-    private static async Task<IResult> GetAsync(AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetAsync(AppDbContext db, CancellationToken ct) => Results.Ok(await LoadStatusAsync(db, ct));
+
+    /// <summary>The rule writes waiting for a sign-in and the bulk runs that still have issues to go.</summary>
+    public static async Task<RunnerStatusDto> LoadStatusAsync(AppDbContext db, CancellationToken ct)
     {
-        var waiting = await db.OwnerWrites.CountAsync(w => w.Status == OwnerWriteStatus.Waiting && w.BulkRunId == null, ct);
+        var waiting = await db.OwnerWrites.CountAsync(w => w.Status == OwnerWriteStatus.Waiting && w.Origin == OwnerWriteOrigin.Rule, ct);
         var pending = await db.OwnerWrites
             .Where(w => w.BulkRunId != null
                 && (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting || w.Status == OwnerWriteStatus.Running))
@@ -25,8 +28,8 @@ public sealed class RunnerEndpoints : IEndpoint
             .ToDictionaryAsync(x => x.RunId, x => x.Pending, ct);
         var ids = pending.Keys.ToArray();
         var runs = await db.BulkRuns.AsNoTracking().Where(r => ids.Contains(r.Id)).OrderBy(r => r.Id).ToListAsync(ct);
-        return Results.Ok(new RunnerStatusDto(
+        return new RunnerStatusDto(
             waiting,
-            [.. runs.Select(r => new BulkRunSummaryDto(r.Id, r.Action, r.Label, r.Total, Math.Max(0, r.Total - pending[r.Id])))]));
+            [.. runs.Select(r => new BulkRunSummaryDto(r.Id, r.Action, r.Label, r.Total, Math.Max(0, r.Total - pending[r.Id])))]);
     }
 }

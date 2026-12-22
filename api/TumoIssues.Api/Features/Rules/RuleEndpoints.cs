@@ -139,16 +139,20 @@ public sealed class RuleEndpoints : IEndpoint
     private static async Task<RuleDto> DtoAsync(AppDbContext db, Rule rule, DateTimeOffset now, CancellationToken ct) =>
         ToDto(rule, (await RunCountsAsync(db, now, rule.Id, ct)).GetValueOrDefault(rule.Id));
 
-    private static async Task<IResult> ListAsync(AppDbContext db, TimeProvider clock, CancellationToken ct)
+    private static async Task<IResult> ListAsync(AppDbContext db, TimeProvider clock, CancellationToken ct) =>
+        Results.Ok(await LoadAsync(db, clock, ct));
+
+    /// <summary>Every rule, built-in ones first and then by name, with its runs in the last week.</summary>
+    public static async Task<RuleDto[]> LoadAsync(AppDbContext db, TimeProvider clock, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
         var rules = await db.Rules.AsNoTracking().ToListAsync(ct);
         var runs = await RunCountsAsync(db, now, null, ct);
-        return Results.Ok(rules
+        return [.. rules
             .OrderByDescending(r => r.IsBuiltIn)
             .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.Id)
-            .Select(r => ToDto(r, runs.GetValueOrDefault(r.Id))));
+            .Select(r => ToDto(r, runs.GetValueOrDefault(r.Id)))];
     }
 
     private static async Task<IResult> GetAsync(long id, AppDbContext db, TimeProvider clock, CancellationToken ct)

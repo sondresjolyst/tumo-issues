@@ -51,7 +51,11 @@ public sealed class IssueListEndpoints : IEndpoint
     public void Map(IEndpointRouteBuilder app) =>
         app.MapGet("/api/issues", GetAsync).WithValidation<IssueListQuery>();
 
-    private static async Task<IResult> GetAsync([AsParameters] IssueListQuery query, AppDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetAsync([AsParameters] IssueListQuery query, AppDbContext db, CancellationToken ct) =>
+        Results.Ok(await LoadAsync(db, query, ct));
+
+    /// <summary>One page of the list for a valid <paramref name="query"/>.</summary>
+    public static async Task<IssueListDto> LoadAsync(AppDbContext db, IssueListQuery query, CancellationToken ct)
     {
         var issues = IssueFilters.Apply(Visibility.ListedIssues(db), query.ToFilter());
         issues = query.State switch
@@ -66,7 +70,7 @@ public sealed class IssueListEndpoints : IEndpoint
         var rows = await (
             from i in issues
             join r in db.Repositories on i.RepositoryId equals r.Id
-            let plan = db.PlanItems.FirstOrDefault(p => p.IssueId == i.Id)
+            let plan = db.PlanItems.Where(p => p.IssueId == i.Id).OrderBy(p => p.IssueId).FirstOrDefault()
             orderby i.UpdatedAt descending, i.Id descending
             select new
             {
@@ -90,6 +94,6 @@ public sealed class IssueListEndpoints : IEndpoint
             x.Id, x.RepositoryId, x.RepoName, x.Number, x.Title, x.State,
             x.Labels.Select(l => new IssueLabelDto(l.Name, l.Color)).ToArray(), x.AuthorLogin, x.AuthorIsBot,
             x.ColumnId, x.Priority, x.Untriaged, x.UpdatedAt)).ToArray();
-        return Results.Ok(new IssueListDto(items, total, page, PageSize));
+        return new IssueListDto(items, total, page, PageSize);
     }
 }
