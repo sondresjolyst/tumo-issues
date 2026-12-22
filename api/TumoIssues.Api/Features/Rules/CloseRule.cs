@@ -1,12 +1,107 @@
+using Microsoft.EntityFrameworkCore;
 using TumoIssues.Api.Models;
 
 namespace TumoIssues.Api.Features.Rules;
 
-/// <summary>The built-in rule that closes an issue once all its linked pull requests have merged.</summary>
-#pragma warning disable CS9113 // The parameters are read once the rule is filled in.
+/// <summary>
+/// The built-in rule that closes an issue once all its linked pull requests have closed and at least one merged. A
+/// pull request closed without merging counts as neither. It posts a comment that names the merged pull requests and
+/// then closes the issue, both as the owner. It never reopens an issue.
+/// </summary>
 public sealed class CloseRule(AppDbContext db, TimeProvider time)
-#pragma warning restore CS9113
 {
-    /// <summary>Looks at the issue again after its linked pull requests changed.</summary>
-    public Task EvaluateAsync(long repositoryId, int issueNumber, CancellationToken ct) => Task.CompletedTask;
+    /// <summary>
+    /// Looks at the issue again after its linked pull requests changed. True when it queued GitHub writes. The caller
+    /// runs it inside the transaction that stored the change.
+    /// </summary>
+    public async Task<bool> EvaluateAsync(long repositoryId, int issueNumber, CancellationToken ct)
+    {
+        if (!await db.Rules.AnyAsync(r => r.Id == Rule.CloseRuleId && r.Enabled, ct))
+            return false;
+        var issue = await db.Issues.AsNoTracking()
+            .Where(i => i.RepositoryId == repositoryId && i.Number == issueNumber)
+            .Select(i => new { i.Id, i.IsPullRequest, i.State, i.DeletedAt })
+            .SingleOrDefaultAsync(ct);
+        if (issue is null || issue.IsPullRequest || issue.State != IssueState.Open || issue.DeletedAt is not null)
+            return false;
+
+        var pulls = await db.PullRequestLinks
+            .Where(l => l.RepositoryId == repositoryId && l.IssueNumber == issueNumber)
+            .Join(db.Issues.Where(i => i.IsPullRequest),
+                l => new { l.RepositoryId, Number = l.PullRequestNumber },
+                i => new { i.RepositoryId, i.Number },
+                (l, i) => new { i.Number, i.State, Merged = i.MergedAt != null })
+            .ToListAsync(ct);
+        if (pulls.Any(p => p.State == IssueState.Open))
+            return false;
+        var merged = pulls.Where(p => p.Merged).Select(p => p.Number).Order().ToList();
+        if (merged.Count == 0)
+            return false;
+
+        // A close that has not run yet already covers this issue. A second one would post its comment again.
+        if (await db.OwnerWrites.AnyAsync(w => w.IssueId == issue.Id && w.Kind == OwnerWriteKind.Close
+                && (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting || w.Status == OwnerWriteStatus.Running), ct))
+            return false;
+
+        // The same merged set seen again, such as after an edit of a linked pull request, is skipped. The unique index only guards races.
+        var key = $"close:{issue.Id}:{string.Join(',', merged)}";
+        if (await db.RuleRuns.AnyAsync(r => r.RuleId == Rule.CloseRuleId && r.EventKey == key, ct))
+            return false;
+
+        var now = time.GetUtcNow();
+        var comment = CloseComment(merged);
+        var repoName = await db.Repositories.Where(r => r.Id == repositoryId).Select(r => r.Name).SingleAsync(ct);
+        var commentStep = new RuleRunStep { Kind = RuleActionKind.PostSavedReply, Value = comment, Status = nameof(OwnerWriteStatus.Queued) };
+        var closeStep = new RuleRunStep { Kind = RuleActionKind.Close, Status = nameof(OwnerWriteStatus.Queued) };
+        var run = new RuleRun
+        {
+            RuleId = Rule.CloseRuleId,
+            EventKey = key,
+            IssueId = issue.Id,
+            RepoName = repoName,
+            Number = issueNumber,
+            FiredAt = now,
+            Steps = [commentStep, closeStep],
+        };
+        db.RuleRuns.Add(run);
+        await db.SaveChangesAsync(ct);
+
+        // Saved one by one, so the comment gets the lower ID and the runner posts it before the close.
+        var commentWrite = Write(OwnerWriteKind.Comment, comment, 0);
+        await db.SaveChangesAsync(ct);
+        var closeWrite = Write(OwnerWriteKind.Close, null, 1);
+        await db.SaveChangesAsync(ct);
+        commentStep.OwnerWriteId = commentWrite.Id;
+        closeStep.OwnerWriteId = closeWrite.Id;
+        await db.SaveChangesAsync(ct);
+        return true;
+
+        OwnerWrite Write(OwnerWriteKind kind, string? value, int position)
+        {
+            var write = new OwnerWrite
+            {
+                Kind = kind,
+                IssueId = issue.Id,
+                Value = value,
+                Status = OwnerWriteStatus.Queued,
+                RuleRunId = run.Id,
+                Position = position,
+                CreatedAt = now,
+                NotBefore = now,
+            };
+            db.OwnerWrites.Add(write);
+            return write;
+        }
+    }
+
+    /// <summary>The comment the rule posts before it closes the issue, such as "Closed by #12 and #15.".</summary>
+    public static string CloseComment(IReadOnlyList<int> mergedNumbers)
+    {
+        ArgumentNullException.ThrowIfNull(mergedNumbers);
+        if (mergedNumbers.Count == 0)
+            throw new ArgumentException("At least one merged pull request is needed.", nameof(mergedNumbers));
+        var numbers = mergedNumbers.Order().Select(n => $"#{n}").ToArray();
+        var list = numbers.Length == 1 ? numbers[0] : $"{string.Join(", ", numbers[..^1])} and {numbers[^1]}";
+        return $"Closed by {list}.";
+    }
 }

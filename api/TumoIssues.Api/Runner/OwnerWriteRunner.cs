@@ -236,6 +236,9 @@ public sealed partial class OwnerWriteRunner(IServiceScopeFactory scopes, TimePr
                 OwnerWriteKind.AddLabel => target.Labels.Any(l => SameLabel(l.Name, write.Value)),
                 OwnerWriteKind.RemoveLabel => !target.Labels.Any(l => SameLabel(l.Name, write.Value)),
                 OwnerWriteKind.Close => target.State == IssueState.Closed,
+                // The close rule's comment only goes with its close, so an issue closed meanwhile gets neither.
+                OwnerWriteKind.Comment => target.State == IssueState.Closed && write.RuleRunId is { } runId
+                    && await db.RuleRuns.AnyAsync(r => r.Id == runId && r.RuleId == Rule.CloseRuleId, ct),
                 _ => false,
             };
             if (unchanged)

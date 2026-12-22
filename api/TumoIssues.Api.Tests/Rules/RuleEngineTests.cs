@@ -356,12 +356,13 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
         await PostAsync("pull_request-opened.json", p => Pull(p, 43, "Fixes #1, fixes #2", merged: true));
         await PostAsync("pull_request-opened.json", p => Pull(p, 44, "No issue for this one", merged: true));
 
-        var runs = await RunsAsync();
+        // The built-in close rule also closes both issues, which CloseRuleTests covers.
+        var runs = (await RunsAsync()).Where(r => r.RuleId != Rule.CloseRuleId).ToList();
         Assert.Equal([$"pr-merged:{RepoA}:43:1", $"pr-merged:{RepoA}:43:2", $"pr-merged:{RepoA}:44"], runs.Select(r => r.EventKey));
         Assert.All(runs, r => Assert.Equal(rule.Id, r.RuleId));
         Assert.Equal([IssueIdOf(1), IssueIdOf(2)], runs.Take(2).Select(r => r.IssueId));
         Assert.Equal((44, 0), (runs[2].Number, runs[2].Steps.Count));
-        var writes = await WritesAsync();
+        var writes = (await WritesAsync()).Where(w => w.Kind == OwnerWriteKind.AddLabel);
         Assert.Equal([(IssueIdOf(1), "shipped"), (IssueIdOf(2), "shipped")], writes.Select(w => (w.IssueId, w.Value)));
     }
 

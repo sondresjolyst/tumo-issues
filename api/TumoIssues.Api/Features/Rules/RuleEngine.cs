@@ -55,8 +55,7 @@ public sealed class RuleEngine(
         }
 
         foreach (var link in links)
-            await closeRule.EvaluateAsync(link.RepositoryId, link.IssueNumber, ct);
-        queued |= db.ChangeTracker.Entries<OwnerWrite>().Any(w => w.State == EntityState.Added);
+            queued |= await closeRule.EvaluateAsync(link.RepositoryId, link.IssueNumber, ct);
         await db.SaveChangesAsync(ct);
         return queued;
     }
