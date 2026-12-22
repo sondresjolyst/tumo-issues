@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222082206_PullRequestLinks";
+    public override string LastMigrationId => "20261222083346_OwnerWrites";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -462,6 +462,64 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("RepositoryId", "State", "IsPullRequest");
 
                 b.ToTable("Issues");
+            });
+
+        modelBuilder.Entity("TumoIssues.Api.Models.OwnerWrite", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<int>("Attempts")
+                    .HasColumnType("integer");
+
+                b.Property<long?>("BulkRunId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Code")
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("EchoPending")
+                    .HasColumnType("boolean");
+
+                b.Property<DateTimeOffset?>("FinishedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<long>("IssueId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Kind")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("NotBefore")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("Position")
+                    .HasColumnType("integer");
+
+                b.Property<long?>("RuleRunId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Status")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Value")
+                    .HasColumnType("text");
+
+                b.HasKey("Id");
+
+                b.HasIndex("BulkRunId", "Position");
+
+                b.HasIndex("Status", "NotBefore", "Id");
+
+                b.ToTable("OwnerWrites");
             });
 
         modelBuilder.Entity("TumoIssues.Api.Models.PlanItem", b =>

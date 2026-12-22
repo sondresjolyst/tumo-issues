@@ -16,7 +16,7 @@ public sealed class PullRequestEventHandler(IssueWriter writer)
             return false;
 
         var pull = payload.GetProperty("pull_request").Deserialize<WebhookPullRequest>()!;
-        await writer.UpsertIssueAsync(pull.ToIssue(), repositoryId, createInbox: false, ct);
+        await writer.UpsertIssueAsync(pull.ToIssue(), repositoryId, isNew: false, ct);
         return true;
     }
 

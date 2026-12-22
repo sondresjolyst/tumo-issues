@@ -14,6 +14,7 @@ using TumoIssues.Api.Features.Webhooks;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
 using TumoIssues.Api.Sync;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -40,6 +41,10 @@ builder.Services.AddGitHubAppClient(builder.Configuration.GetSection("GitHub"));
 builder.Services.AddSingleton<SyncQueue>();
 builder.Services.AddScoped<BoardRanks>();
 builder.Services.AddScoped<IssueWriter>();
+builder.Services.AddScoped<RuleEvents>();
+builder.Services.AddScoped<CloseRule>();
+builder.Services.AddScoped<RuleEngine>();
+builder.Services.AddSingleton<IOwnerWriteSignal, IdleOwnerWriteSignal>();
 builder.Services.AddOptions<SyncOptions>()
     .Bind(builder.Configuration.GetSection("Sync"))
     .Validate(o => o.Interval > TimeSpan.Zero, "Sync:Interval must be longer than zero.")

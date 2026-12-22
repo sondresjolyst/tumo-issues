@@ -141,7 +141,7 @@ public sealed partial class BulkEndpoints : IEndpoint
             default:
                 // The writer moves a closed issue's plan item to Done.
                 var closed = await github.SetStateAsync(target.FullName, target.Number, IssueState.Closed, ct);
-                store = () => db.RetryOnUniqueViolationAsync(() => writer.UpsertIssueAsync(closed, target.RepositoryId, createInbox: false, ct));
+                store = () => db.RetryOnUniqueViolationAsync(() => writer.UpsertIssueAsync(closed, target.RepositoryId, isNew: false, ct));
                 break;
         }
 

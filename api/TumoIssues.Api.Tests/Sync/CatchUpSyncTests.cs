@@ -159,7 +159,7 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var writer = scope.ServiceProvider.GetRequiredService<IssueWriter>();
-            await writer.UpsertCommentAsync(comment, (RepoA.Id * 1000) + 1, createInbox: true, Ct);
+            await writer.UpsertCommentAsync(comment, (RepoA.Id * 1000) + 1, isNew: true, Ct);
         }
 
         Serve(RepoA, [Issue(RepoA, 1, Customer, T0.AddDays(-2), T0.AddMinutes(10))], [comment]);
