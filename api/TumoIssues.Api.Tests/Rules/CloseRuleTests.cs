@@ -415,6 +415,48 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
     }
 
     [Fact]
+    public async Task Close_rule_comment_waits_with_a_close_that_waits_for_sign_in()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        factory.Clock.Now = now;
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        var close = (await WritesAsync()).Single(w => w.Kind == OwnerWriteKind.Close);
+        await QueryAsync(db => db.OwnerWrites.Where(w => w.Id == close.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(w => w.Status, OwnerWriteStatus.Waiting)
+            .SetProperty(w => w.NotBefore, now.AddMinutes(10)), Ct));
+
+        await factory.DrainAsync();
+
+        var comment = (await WritesAsync()).Single(w => w.Kind == OwnerWriteKind.Comment);
+        Assert.Equal((OwnerWriteStatus.Waiting, now.AddMinutes(10)), (comment.Status, comment.NotBefore));
+        Assert.Empty(RepoWrites());
+    }
+
+    [Fact]
+    public async Task Close_rule_comment_is_not_posted_on_an_issue_reopened_after_the_close()
+    {
+        var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        factory.Clock.Now = now;
+        await IssueAsync();
+        await PullAsync(10, "Fixes #1", PullState.Open, 9);
+        await PullAsync(10, "Fixes #1", PullState.Merged, 10);
+        MapCommentAndClose();
+        await QueryAsync(db => db.OwnerWrites.Where(w => w.Kind == OwnerWriteKind.Comment)
+            .ExecuteUpdateAsync(s => s.SetProperty(w => w.NotBefore, now.AddMinutes(10)), Ct));
+        await factory.DrainAsync();
+
+        // The owner reopens the issue before the comment is due.
+        await QueryAsync(db => db.Issues.Where(i => i.Id == IssueId).ExecuteUpdateAsync(s => s.SetProperty(i => i.State, IssueState.Open), Ct));
+        factory.Clock.Now = now.AddMinutes(10);
+        await factory.DrainAsync();
+
+        Assert.Equal([(HttpMethod.Patch, IssuePath)], RepoWrites().Select(r => (r.Method, r.Path)));
+        Assert.Equal([OwnerWriteStatus.Done, OwnerWriteStatus.Unchanged], (await WritesAsync()).Select(w => w.Status));
+    }
+
+    [Fact]
     public async Task Close_rule_comment_is_not_posted_when_the_close_fails()
     {
         await IssueAsync();

@@ -407,17 +407,24 @@ public sealed partial class OwnerWriteRunner(
         switch (close?.Status)
         {
             case OwnerWriteStatus.Done:
+                // An issue reopened after the close no longer says what the comment says.
+                if (await db.Issues.AnyAsync(i => i.Id == write.IssueId && i.State == IssueState.Open, ct))
+                {
+                    await FinishAsync(db, write, OwnerWriteStatus.Unchanged, null, ct);
+                    return RunOutcome.NotSent;
+                }
                 return null;
             case OwnerWriteStatus.Queued or OwnerWriteStatus.Waiting or OwnerWriteStatus.Running:
-                // The comment looks again when a close that waits for its time is due, otherwise after the usual
-                // wait. It stays queued, so a comment saved before its close in an older run never holds
-                // the close back by coming first in the queue.
+                // The comment waits with a close that waits for sign-in, and stays queued otherwise. It looks again
+                // when a close that waits for its time is due, otherwise after the usual wait, so a comment saved
+                // before its close in an older run never holds the close back by coming first.
                 var now = time.GetUtcNow();
-                var notBefore = close.Status == OwnerWriteStatus.Queued && close.NotBefore > now ? close.NotBefore : now + RetryWait;
+                var status = close.Status == OwnerWriteStatus.Waiting ? OwnerWriteStatus.Waiting : OwnerWriteStatus.Queued;
+                var notBefore = close.Status != OwnerWriteStatus.Running && close.NotBefore > now ? close.NotBefore : now + RetryWait;
                 await db.OwnerWrites
                     .Where(w => w.Id == write.Id && w.Status == OwnerWriteStatus.Running)
                     .ExecuteUpdateAsync(s => s
-                        .SetProperty(w => w.Status, OwnerWriteStatus.Queued)
+                        .SetProperty(w => w.Status, status)
                         .SetProperty(w => w.EchoPending, false)
                         .SetProperty(w => w.NotBefore, notBefore), ct);
                 return RunOutcome.Held;
