@@ -8,7 +8,9 @@ import { getMcpConnections, getMcpServer, removeMcpConnection } from '@/services
 import type { McpConnection, McpServer } from '@/services/types';
 import { smallButtonClass } from './classes';
 
-const codeClass = 'min-w-0 flex-[1_1_240px] rounded-lg bg-gray-100 px-3 py-2 font-mono text-sm wrap-anywhere text-gray-900 select-all';
+const codeClass = 'rounded-lg bg-gray-100 px-3 py-2 font-mono text-sm wrap-anywhere text-gray-900 select-all';
+// Grows beside the Copy button in its row. In the column it would take the 240 px basis as its height.
+const addressClass = `min-w-0 flex-[1_1_240px] ${codeClass}`;
 
 const clientLabel = (c: McpConnection) => c.clientName || 'Unknown client';
 
@@ -72,7 +74,7 @@ export function McpSettings() {
                 <div className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3">
                     <p className="text-sm text-gray-700">Add this address to an AI client to let it work with your issues.</p>
                     <div className="flex flex-wrap items-center gap-2">
-                        <code className={codeClass}>{server.resourceUrl}</code>
+                        <code className={addressClass}>{server.resourceUrl}</code>
                         <button type="button" className={`${smallButtonClass} min-w-20`} onClick={() => void copy()}>
                             {copied === 'done' ? 'Copied' : 'Copy'}
                         </button>
