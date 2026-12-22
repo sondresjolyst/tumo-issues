@@ -66,6 +66,8 @@ public sealed class RuleEngine(
     /// </summary>
     private async Task<bool> IsEchoAsync(RuleEvent e, DateTimeOffset now, CancellationToken ct)
     {
+        if (e.Answered)
+            return false;
         OwnerWriteKind kind;
         Func<string?, bool> same;
         if (e.Trigger == RuleTrigger.LabelAdded && e.Label is { } label)

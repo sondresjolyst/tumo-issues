@@ -221,11 +221,30 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
         Assert.Single(await RunsAsync());
     }
 
-    [Fact]
-    public async Task Owner_label_from_the_panel_fires_rules()
+    /// <summary>
+    /// With <paramref name="afterFailedRuleWrite"/>, a rule write of the same label failed in a way GitHub may still
+    /// have taken, so it keeps its echo flag. The owner's own label is still no echo.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Owner_label_from_the_panel_fires_rules(bool afterFailedRuleWrite)
     {
         var rule = await AddRuleAsync(RuleTrigger.LabelAdded, null, "customer", MarkTriaged);
         await PostAsync("issues-opened.json");
+        if (afterFailedRuleWrite)
+        {
+            await QueryAsync(db =>
+            {
+                db.OwnerWrites.Add(new OwnerWrite
+                {
+                    Kind = OwnerWriteKind.AddLabel, IssueId = IssueId, Value = "customer", Status = OwnerWriteStatus.Failed, Origin = OwnerWriteOrigin.Rule,
+                    Code = GitHubErrors.Unavailable, EchoPending = true, CreatedAt = DateTimeOffset.UtcNow, NotBefore = DateTimeOffset.UtcNow,
+                    FinishedAt = DateTimeOffset.UtcNow,
+                });
+                return db.SaveChangesAsync(Ct);
+            });
+        }
         var labeled = ListedIssue(1) with
         {
             Id = IssueId,

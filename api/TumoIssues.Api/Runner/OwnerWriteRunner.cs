@@ -462,6 +462,9 @@ public sealed partial class OwnerWriteRunner(
                 // When the answer stored the label or comment, the webhook that echoes it changes nothing stored and
                 // fires no event, so no echo is waited for.
                 var storedOwn = write.Origin == OwnerWriteOrigin.Rule && events.RemoveWhere(answer.IsOwn) > 0;
+                // A bulk or agent write is never a rule write's echo, even when a failed rule write made the same change.
+                if (write.Origin != OwnerWriteOrigin.Rule)
+                    events.MarkAnswered(answer.IsOwn);
                 await rules.FireAsync(ct);
                 await MarkDoneAsync(db, write.Id, ct, noEcho: storedOwn);
                 await transaction.CommitAsync(ct);

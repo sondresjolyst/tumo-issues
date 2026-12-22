@@ -8,7 +8,14 @@ namespace TumoIssues.Api.Features.Rules;
 /// pull request it is the linked issue, or the pull request itself when it links none, and
 /// <see cref="PullRequestId"/> is the pull request whose author, labels and text the conditions read.
 /// </summary>
-public sealed record RuleEvent(RuleTrigger Trigger, string Key, long IssueId, string? Label, long? CommentId, long? PullRequestId = null);
+public sealed record RuleEvent(RuleTrigger Trigger, string Key, long IssueId, string? Label, long? CommentId, long? PullRequestId = null)
+{
+    /// <summary>
+    /// True when the event is the owner's own change stored from GitHub's answer, such as an agent's label, so it is
+    /// never taken as the echo of a rule write.
+    /// </summary>
+    public bool Answered { get; init; }
+}
 
 /// <summary>An issue whose linked pull requests changed, so the close rule looks at it again.</summary>
 public sealed record LinksChanged(long RepositoryId, int IssueNumber);
@@ -42,6 +49,16 @@ public sealed class RuleEvents
             var change = new LinksChangedEvent(repositoryId, number);
             if (!_links.Contains(change))
                 _links.Add(change);
+        }
+    }
+
+    /// <summary>Marks the matching events as the owner's own change stored from GitHub's answer.</summary>
+    public void MarkAnswered(Predicate<RuleEvent> match)
+    {
+        for (var i = 0; i < _events.Count; i++)
+        {
+            if (match(_events[i]))
+                _events[i] = _events[i] with { Answered = true };
         }
     }
 
