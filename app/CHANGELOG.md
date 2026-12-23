@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.6.0...app-v0.7.0) (2026-12-22)
+
+
+### Features
+
+* **app:** close the issue panel on a click outside it ([#38](https://github.com/sondresjolyst/tumo-issues/issues/38)) ([1a0c0f2](https://github.com/sondresjolyst/tumo-issues/commit/1a0c0f2a41361bad03a7fc064efaa6823b8452ab))
+
 ## [0.6.0](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.5.0...app-v0.6.0) (2026-12-22)
 
 
