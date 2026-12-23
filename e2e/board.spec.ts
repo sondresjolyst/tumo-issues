@@ -28,14 +28,16 @@ async function holdUntil(page: Page, at: { x: number; y: number }, ready: () => 
 
 /** Picks a card up with Space, moves it one column right and drops it with Space. */
 async function moveRight(page: Page, title: string) {
-    const picked = card(lane(page, 'Inbox'), title);
+    const inbox = lane(page, 'Inbox');
+    const picked = card(inbox, title);
     await picked.focus();
     await page.keyboard.press('Space');
     await expect(picked).toHaveAttribute('aria-pressed', 'true');
-    // dnd-kit listens for the arrow keys only from the task after the pickup, so an early press can go unheard.
+    // dnd-kit can miss an arrow key pressed right after the pickup. A heard press can take a while to show on a slow
+    // machine, so the key is pressed again only while the card is still in the Inbox.
     await expect(async () => {
-        await page.keyboard.press('ArrowRight');
-        await expect(card(lane(page, 'Next'), title)).toBeVisible({ timeout: 1000 });
+        if ((await card(inbox, title).count()) > 0) await page.keyboard.press('ArrowRight');
+        await expect(card(lane(page, 'Next'), title)).toBeVisible({ timeout: 2000 });
     }).toPass({ timeout: 10_000 });
     const saved = savedMove(page);
     await page.keyboard.press('Space');
@@ -69,11 +71,18 @@ test('cards move by mouse and keyboard, and filters and the panel work', async (
     const dragged = card(inbox, 'Wrong total on the invoice');
     const from = (await dragged.boundingBox())!;
     const lower = (await next.locator(`[data-issue-id="${bottom}"]`).boundingBox())!;
-    const gap = { x: lower.x + lower.width / 2, y: lower.y + 4 };
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    // Just below the top edge of the lower card, so the card drops above it.
+    const y = lower.y + 4;
+    // The pointer jumps past Next to the empty lane on its right, then moves back into Next near its right edge. The card
+    // overlaps the same cards and lanes at both spots, so dnd-kit picks no new drop target once the pointer is inside.
+    const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
+    await page.mouse.move(start.x, start.y);
     await page.mouse.down();
-    await page.mouse.move(gap.x, gap.y, { steps: 10 });
-    await holdUntil(page, gap, () => expect.poll(() => order(next), { timeout: 1000 }).toContain('9202'));
+    await page.mouse.move(start.x + 8, start.y, { steps: 2 });
+    const nextBox = (await next.boundingBox())!;
+    await page.mouse.move(nextBox.x + nextBox.width + 4, y);
+    await page.mouse.move(nextBox.x + nextBox.width - 40, y);
+    await expect.poll(() => order(next)).toContain('9202');
     const saved = savedMove(page);
     await page.mouse.up();
     await saved;
