@@ -26,6 +26,18 @@ async function holdUntil(page: Page, at: { x: number; y: number }, ready: () => 
     }).toPass({ timeout: 10_000 });
 }
 
+/** Moves the held pointer and waits until the dragged card has moved as far, so dnd-kit has taken the new spot. */
+async function follow(page: Page, overlay: Locator, from: { x: number; y: number }, to: { x: number; y: number }) {
+    const before = (await overlay.boundingBox())!;
+    await page.mouse.move(to.x, to.y);
+    await expect
+        .poll(async () => {
+            const now = (await overlay.boundingBox())!;
+            return Math.abs(now.x - before.x - (to.x - from.x)) < 1 && Math.abs(now.y - before.y - (to.y - from.y)) < 1;
+        })
+        .toBe(true);
+}
+
 /** Picks a card up with Space, moves it one column right and drops it with Space. */
 async function moveRight(page: Page, title: string) {
     const inbox = lane(page, 'Inbox');
@@ -71,17 +83,25 @@ test('cards move by mouse and keyboard, and filters and the panel work', async (
     const dragged = card(inbox, 'Wrong total on the invoice');
     const from = (await dragged.boundingBox())!;
     const lower = (await next.locator(`[data-issue-id="${bottom}"]`).boundingBox())!;
-    // Just below the top edge of the lower card, so the card drops above it.
-    const y = lower.y + 4;
-    // The pointer jumps past Next to the empty lane on its right, then moves back into Next near its right edge. The card
-    // overlaps the same cards and lanes at both spots, so dnd-kit picks no new drop target once the pointer is inside.
+    // The pointer goes past Next to just outside its cards, then back in near their right edge. At this height the dragged
+    // card overlaps only the lower card, and it overlaps Next more than the empty lane beside it. So dnd-kit finds the same
+    // cards and lanes under it at both spots and picks no new drop target once the pointer is inside. Above the middle of
+    // the lower card, the card drops above it.
+    const y = lower.y + lower.height / 2 - 10;
     const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     await page.mouse.move(start.x + 8, start.y, { steps: 2 });
-    const nextBox = (await next.boundingBox())!;
-    await page.mouse.move(nextBox.x + nextBox.width + 4, y);
-    await page.mouse.move(nextBox.x + nextBox.width - 40, y);
+    // dnd-kit takes pointer moves only once the drag has started, and then the last spot once a frame. So each move waits
+    // until the dragged card has followed the pointer.
+    const overlay = page.locator('[data-dnd-dragging]');
+    await expect(overlay).toBeVisible();
+    const picked = (await overlay.boundingBox())!;
+    const held = { x: start.x + 20, y: start.y };
+    await page.mouse.move(held.x, held.y);
+    await expect.poll(async () => (await overlay.boundingBox())!.x).not.toBe(picked.x);
+    await follow(page, overlay, held, { x: lower.x + lower.width + 8, y });
+    await page.mouse.move(lower.x + lower.width - 40, y);
     await expect.poll(() => order(next)).toContain('9202');
     const saved = savedMove(page);
     await page.mouse.up();

@@ -247,6 +247,7 @@ export function BoardView() {
         if (event.to) pointer.current = event.to;
         const wait = joining.current;
         if (!wait || !event.to || !laneShape(manager, wait.columnId)?.containsPoint(event.to)) return;
+        // The collisions are still those at the last spot, which is where the card became the one to join.
         if (!manager.collisionObserver.collisions.some((c) => c.id === wait.target)) return;
         joining.current = null;
         queueMicrotask(() => void manager.actions.setDropTarget(wait.target));
