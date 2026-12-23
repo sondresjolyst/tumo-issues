@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.6.0...api-v0.7.0) (2026-12-23)
+
+
+### Features
+
+* **app:** show the scopes of each mcp connection ([#42](https://github.com/sondresjolyst/tumo-issues/issues/42)) ([51e8665](https://github.com/sondresjolyst/tumo-issues/commit/51e86657b68015c196cd37bedd77b395c7b093c4)), refs [#39](https://github.com/sondresjolyst/tumo-issues/issues/39)
+
 ## [0.6.0](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.5.0...api-v0.6.0) (2026-12-22)
 
 

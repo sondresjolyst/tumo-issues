@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.7.0...app-v0.8.0) (2026-12-23)
+
+
+### Features
+
+* **app:** show the scopes of each mcp connection ([#42](https://github.com/sondresjolyst/tumo-issues/issues/42)) ([51e8665](https://github.com/sondresjolyst/tumo-issues/commit/51e86657b68015c196cd37bedd77b395c7b093c4)), refs [#39](https://github.com/sondresjolyst/tumo-issues/issues/39)
+
 ## [0.7.0](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.6.0...app-v0.7.0) (2026-12-22)
 
 
