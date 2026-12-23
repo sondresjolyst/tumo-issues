@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.8.0...app-v0.8.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **app:** let a pointer drag join a lane without a new collision ([#45](https://github.com/sondresjolyst/tumo-issues/issues/45)) ([5ee9bf1](https://github.com/sondresjolyst/tumo-issues/commit/5ee9bf14ba3f214238ae7d31734cb378ab8d3fe9)), refs [#43](https://github.com/sondresjolyst/tumo-issues/issues/43)
+
 ## [0.8.0](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.7.0...app-v0.8.0) (2026-12-23)
 
 
