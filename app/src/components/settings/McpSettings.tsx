@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, ConfirmDialog } from '@sjolystinnovation/app-kit/ui';
 import { actionErrorText } from '@/lib/actionErrors';
+import { scopeBadge, type ScopeBadge } from '@/lib/mcpScopes';
 import { ageAgo } from '@/lib/time';
 import { getMcpConnections, getMcpServer, removeMcpConnection } from '@/services/mcp';
 import type { McpConnection, McpServer } from '@/services/types';
@@ -13,6 +14,43 @@ const codeClass = 'rounded-lg bg-gray-100 px-3 py-2 font-mono text-sm wrap-anywh
 const addressClass = `min-w-0 flex-[1_1_240px] ${codeClass}`;
 
 const clientLabel = (c: McpConnection) => c.clientName || 'Unknown client';
+
+const badgeClass: Record<ScopeBadge['tone'], string> = {
+    write: 'border border-amber-300 bg-amber-50 text-amber-800',
+    read: 'border border-gray-200 bg-gray-100 text-gray-700',
+};
+
+// Two connections of one client differ only in their scopes, so the row name holds the badge text too.
+const rowLabel = (c: McpConnection) => [clientLabel(c), scopeBadge(c.scopes)?.label].filter(Boolean).join(', ');
+
+function ScopeChip({ scopes }: { scopes: McpConnection['scopes'] }) {
+    const badge = scopeBadge(scopes);
+    if (!badge) return null;
+    return (
+        <>
+            {' '}
+            {/* The separator wraps with the badge, so no line ends in a lone dot. */}
+            <span className="inline-block whitespace-nowrap">
+                {'· '}
+                <span className={`inline-block rounded-full px-2 text-xs ${badgeClass[badge.tone]}`}>{badge.label}</span>
+            </span>
+        </>
+    );
+}
+
+const removeTitle = (c: McpConnection) => {
+    const badge = scopeBadge(c.scopes);
+    return badge ? `Remove the ${badge.label} connection of ${clientLabel(c)}?` : `Remove ${clientLabel(c)}?`;
+};
+
+/** The dialog text. One client can hold several connections, and removing one leaves the others working. */
+const removeMessage = (c: McpConnection, all: McpConnection[]) => {
+    const others = all.filter((o) => o.id !== c.id && clientLabel(o) === clientLabel(c) && o.clientHost === c.clientHost).length;
+    if (others === 0) return 'It loses access at once.';
+    return others === 1
+        ? `This connection stops working at once. The other connection of ${clientLabel(c)} keeps its access.`
+        : `This connection stops working at once. The other connections of ${clientLabel(c)} keep their access.`;
+};
 
 /** The address to add to an AI client and the clients that are connected, each with a Remove button. */
 export function McpSettings() {
@@ -92,11 +130,12 @@ export function McpSettings() {
             {connections && connections.length > 0 && (
                 <ul aria-label="AI clients" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
                     {connections.map((c) => (
-                        <li key={c.id} aria-label={clientLabel(c)} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3 last:border-b-0">
+                        <li key={c.id} aria-label={rowLabel(c)} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3 last:border-b-0">
                             <div className="min-w-0 flex-[1_1_200px] text-sm text-gray-900">
                                 {[clientLabel(c), c.clientHost, c.createdAt ? `connected ${ageAgo(c.createdAt)}` : 'connected at an unknown time'].filter(Boolean).join(' · ')} · {c.lastUsedAt ? `last used ${ageAgo(c.lastUsedAt)}` : 'not used yet'}
+                                <ScopeChip scopes={c.scopes} />
                             </div>
-                            <button type="button" className={smallButtonClass} onClick={() => setRemoving(c)}>
+                            <button type="button" aria-label={`Remove ${rowLabel(c)}`} className={smallButtonClass} onClick={() => setRemoving(c)}>
                                 Remove
                             </button>
                         </li>
@@ -105,8 +144,8 @@ export function McpSettings() {
             )}
             {removing && (
                 <ConfirmDialog
-                    title={`Remove ${clientLabel(removing)}?`}
-                    message="It loses access at once."
+                    title={removeTitle(removing)}
+                    message={removeMessage(removing, connections ?? [])}
                     confirmLabel="Remove"
                     busy={removeBusy}
                     onConfirm={() => void confirmRemove()}
