@@ -32,7 +32,7 @@ describe('McpSettings', () => {
         const row = await screen.findByRole('listitem', { name: 'Claude' });
         expect(row).toHaveTextContent('Claude · claude.ai · connected 3 days ago · last used 2 h ago');
 
-        await user.click(within(row).getByRole('button', { name: 'Remove' }));
+        await user.click(within(row).getByRole('button', { name: 'Remove Claude' }));
         const dialog = await screen.findByRole('dialog', { name: 'Remove Claude?' });
         expect(within(dialog).getByText('It loses access at once.')).toBeVisible();
         expect(removeMcpConnection).not.toHaveBeenCalled();
@@ -46,7 +46,7 @@ describe('McpSettings', () => {
         const user = userEvent.setup();
         vi.mocked(removeMcpConnection).mockRejectedValue(new Error('The connection changed. Try again.'));
         render(<McpSettings />);
-        await user.click(within(await screen.findByRole('listitem', { name: 'Claude' })).getByRole('button', { name: 'Remove' }));
+        await user.click(within(await screen.findByRole('listitem', { name: 'Claude' })).getByRole('button', { name: 'Remove Claude' }));
         await user.click(within(await screen.findByRole('dialog', { name: 'Remove Claude?' })).getByRole('button', { name: 'Remove' }));
         expect(await screen.findByText('The connection changed. Try again.')).toBeVisible();
         expect(screen.getByRole('listitem', { name: 'Claude' })).toBeVisible();
@@ -58,7 +58,7 @@ describe('McpSettings', () => {
         render(<McpSettings />);
         const row = await screen.findByRole('listitem', { name: 'Unknown client' });
         expect(row).toHaveTextContent('Unknown client · connected at an unknown time · not used yet');
-        await user.click(within(row).getByRole('button', { name: 'Remove' }));
+        await user.click(within(row).getByRole('button', { name: 'Remove Unknown client' }));
         expect(await screen.findByRole('dialog', { name: 'Remove Unknown client?' })).toBeVisible();
     });
 
@@ -66,22 +66,44 @@ describe('McpSettings', () => {
         vi.mocked(getMcpConnections).mockResolvedValue([
             { ...connection, id: 'c1', scopes: ['content:read', 'content:write'] },
             { ...connection, id: 'c2', scopes: ['content:read'] },
-            { ...connection, id: 'c3', scopes: ['content:read', 'labels:read'] },
         ]);
         render(<McpSettings />);
         const write = await screen.findByRole('listitem', { name: 'Claude, Read and change issues' });
-        expect(within(write).getByText('Read and change issues')).toHaveClass('bg-amber-50');
-        const read = screen.getByRole('listitem', { name: 'Claude, Read only' });
-        expect(within(read).getByText('Read only')).toHaveClass('bg-gray-100');
-        expect(within(screen.getByRole('listitem', { name: 'Claude, content:read, labels:read' })).getByText('content:read, labels:read')).toBeVisible();
+        expect(write).toHaveTextContent(/last used 2 h ago · Read and change issues/);
+        expect(screen.getByRole('listitem', { name: 'Claude, Read only' })).toHaveTextContent(/last used 2 h ago · Read only/);
+    });
+
+    it('names the connection in the remove dialog and says the other one keeps its access', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getMcpConnections).mockResolvedValue([
+            { ...connection, id: 'c1', scopes: ['content:read', 'content:write'] },
+            { ...connection, id: 'c2', scopes: ['content:read'] },
+        ]);
+        render(<McpSettings />);
+        await user.click(await screen.findByRole('button', { name: 'Remove Claude, Read only' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Remove the Read only connection of Claude?' });
+        expect(within(dialog).getByText('This connection stops working at once. The other connection of Claude keeps its access.')).toBeVisible();
+    });
+
+    it('keeps the plain remove text for the only connection of a client', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getMcpConnections).mockResolvedValue([
+            { ...connection, id: 'c1', scopes: ['content:read', 'content:write'] },
+            { ...connection, id: 'c2', clientName: 'Codex', scopes: ['content:read'] },
+        ]);
+        render(<McpSettings />);
+        await user.click(await screen.findByRole('button', { name: 'Remove Claude, Read and change issues' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Remove the Read and change issues connection of Claude?' });
+        expect(within(dialog).getByText('It loses access at once.')).toBeVisible();
     });
 
     it('shows no scope badge when an older api sends no scopes', async () => {
         vi.mocked(getMcpConnections).mockResolvedValue([connection, { ...connection, id: 'c2', clientName: 'Codex', scopes: [] }]);
         render(<McpSettings />);
-        // The row holds no badge element at all, not even an empty one.
-        expect((await screen.findByRole('listitem', { name: 'Claude' })).querySelector('span')).toBeNull();
-        expect(screen.getByRole('listitem', { name: 'Codex' }).querySelector('span')).toBeNull();
+        // The row name is the client alone, and the row text ends at the last use, right before the Remove button.
+        expect(await screen.findByRole('listitem', { name: 'Claude' })).toHaveTextContent(/^Claude · claude\.ai · connected 3 days ago · last used 2 h agoRemove$/);
+        expect(screen.getByRole('listitem', { name: 'Codex' })).toHaveTextContent(/^Codex · claude\.ai · connected 3 days ago · last used 2 h agoRemove$/);
+        expect(screen.queryByText(/Read only|Read and change issues/)).toBeNull();
     });
 
     it('says so when the clipboard is not available', async () => {

@@ -26,8 +26,31 @@ const rowLabel = (c: McpConnection) => [clientLabel(c), scopeBadge(c.scopes)?.la
 function ScopeChip({ scopes }: { scopes: McpConnection['scopes'] }) {
     const badge = scopeBadge(scopes);
     if (!badge) return null;
-    return <span className={`ml-2 inline-block rounded-full px-2 text-xs whitespace-nowrap ${badgeClass[badge.tone]}`}>{badge.label}</span>;
+    return (
+        <>
+            {' '}
+            {/* The separator wraps with the badge, so no line ends in a lone dot. */}
+            <span className="inline-block whitespace-nowrap">
+                {'· '}
+                <span className={`inline-block rounded-full px-2 text-xs ${badgeClass[badge.tone]}`}>{badge.label}</span>
+            </span>
+        </>
+    );
 }
+
+const removeTitle = (c: McpConnection) => {
+    const badge = scopeBadge(c.scopes);
+    return badge ? `Remove the ${badge.label} connection of ${clientLabel(c)}?` : `Remove ${clientLabel(c)}?`;
+};
+
+/** The dialog text. One client can hold several connections, and removing one leaves the others working. */
+const removeMessage = (c: McpConnection, all: McpConnection[]) => {
+    const others = all.filter((o) => o.id !== c.id && clientLabel(o) === clientLabel(c) && o.clientHost === c.clientHost).length;
+    if (others === 0) return 'It loses access at once.';
+    return others === 1
+        ? `This connection stops working at once. The other connection of ${clientLabel(c)} keeps its access.`
+        : `This connection stops working at once. The other connections of ${clientLabel(c)} keep their access.`;
+};
 
 /** The address to add to an AI client and the clients that are connected, each with a Remove button. */
 export function McpSettings() {
@@ -112,7 +135,7 @@ export function McpSettings() {
                                 {[clientLabel(c), c.clientHost, c.createdAt ? `connected ${ageAgo(c.createdAt)}` : 'connected at an unknown time'].filter(Boolean).join(' · ')} · {c.lastUsedAt ? `last used ${ageAgo(c.lastUsedAt)}` : 'not used yet'}
                                 <ScopeChip scopes={c.scopes} />
                             </div>
-                            <button type="button" className={smallButtonClass} onClick={() => setRemoving(c)}>
+                            <button type="button" aria-label={`Remove ${rowLabel(c)}`} className={smallButtonClass} onClick={() => setRemoving(c)}>
                                 Remove
                             </button>
                         </li>
@@ -121,8 +144,8 @@ export function McpSettings() {
             )}
             {removing && (
                 <ConfirmDialog
-                    title={`Remove ${clientLabel(removing)}?`}
-                    message="It loses access at once."
+                    title={removeTitle(removing)}
+                    message={removeMessage(removing, connections ?? [])}
                     confirmLabel="Remove"
                     busy={removeBusy}
                     onConfirm={() => void confirmRemove()}

@@ -126,9 +126,11 @@ test('Settings lists the connections, and a removed one loses access at once', a
     }
 
     // Newest first, so the first row is the connection that may write.
-    await rows.first().getByRole('button', { name: 'Remove' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Remove Claude Code?' });
-    await dialog.getByRole('button', { name: 'Remove' }).click();
+    await rows.first().getByRole('button', { name: 'Remove Claude Code, Read and change issues' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Remove the Read and change issues connection of Claude Code?' });
+    await expect(dialog.getByText('This connection stops working at once. The other connection of Claude Code keeps its access.')).toBeVisible();
+    if (dir) await page.screenshot({ path: join(dir, 'settings-ai-remove-1280.png') });
+    await dialog.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await expect(rows).toHaveCount(1);
 
