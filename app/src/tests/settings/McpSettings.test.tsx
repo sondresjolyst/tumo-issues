@@ -62,6 +62,28 @@ describe('McpSettings', () => {
         expect(await screen.findByRole('dialog', { name: 'Remove Unknown client?' })).toBeVisible();
     });
 
+    it('tells connections of one client apart by their scopes', async () => {
+        vi.mocked(getMcpConnections).mockResolvedValue([
+            { ...connection, id: 'c1', scopes: ['content:read', 'content:write'] },
+            { ...connection, id: 'c2', scopes: ['content:read'] },
+            { ...connection, id: 'c3', scopes: ['content:read', 'labels:read'] },
+        ]);
+        render(<McpSettings />);
+        const write = await screen.findByRole('listitem', { name: 'Claude, Read and change issues' });
+        expect(within(write).getByText('Read and change issues')).toHaveClass('bg-amber-50');
+        const read = screen.getByRole('listitem', { name: 'Claude, Read only' });
+        expect(within(read).getByText('Read only')).toHaveClass('bg-gray-100');
+        expect(within(screen.getByRole('listitem', { name: 'Claude, content:read, labels:read' })).getByText('content:read, labels:read')).toBeVisible();
+    });
+
+    it('shows no scope badge when an older api sends no scopes', async () => {
+        vi.mocked(getMcpConnections).mockResolvedValue([connection, { ...connection, id: 'c2', clientName: 'Codex', scopes: [] }]);
+        render(<McpSettings />);
+        // The row holds no badge element at all, not even an empty one.
+        expect((await screen.findByRole('listitem', { name: 'Claude' })).querySelector('span')).toBeNull();
+        expect(screen.getByRole('listitem', { name: 'Codex' }).querySelector('span')).toBeNull();
+    });
+
     it('says so when the clipboard is not available', async () => {
         const user = userEvent.setup();
         vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue(undefined as unknown as Clipboard);

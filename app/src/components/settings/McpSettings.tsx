@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, ConfirmDialog } from '@sjolystinnovation/app-kit/ui';
 import { actionErrorText } from '@/lib/actionErrors';
+import { scopeBadge, type ScopeBadge } from '@/lib/mcpScopes';
 import { ageAgo } from '@/lib/time';
 import { getMcpConnections, getMcpServer, removeMcpConnection } from '@/services/mcp';
 import type { McpConnection, McpServer } from '@/services/types';
@@ -13,6 +14,20 @@ const codeClass = 'rounded-lg bg-gray-100 px-3 py-2 font-mono text-sm wrap-anywh
 const addressClass = `min-w-0 flex-[1_1_240px] ${codeClass}`;
 
 const clientLabel = (c: McpConnection) => c.clientName || 'Unknown client';
+
+const badgeClass: Record<ScopeBadge['tone'], string> = {
+    write: 'border border-amber-300 bg-amber-50 text-amber-800',
+    read: 'border border-gray-200 bg-gray-100 text-gray-700',
+};
+
+// Two connections of one client differ only in their scopes, so the row name holds the badge text too.
+const rowLabel = (c: McpConnection) => [clientLabel(c), scopeBadge(c.scopes)?.label].filter(Boolean).join(', ');
+
+function ScopeChip({ scopes }: { scopes: McpConnection['scopes'] }) {
+    const badge = scopeBadge(scopes);
+    if (!badge) return null;
+    return <span className={`ml-2 inline-block rounded-full px-2 text-xs whitespace-nowrap ${badgeClass[badge.tone]}`}>{badge.label}</span>;
+}
 
 /** The address to add to an AI client and the clients that are connected, each with a Remove button. */
 export function McpSettings() {
@@ -92,9 +107,10 @@ export function McpSettings() {
             {connections && connections.length > 0 && (
                 <ul aria-label="AI clients" className="overflow-hidden rounded-xl border border-gray-200 bg-white">
                     {connections.map((c) => (
-                        <li key={c.id} aria-label={clientLabel(c)} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3 last:border-b-0">
+                        <li key={c.id} aria-label={rowLabel(c)} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-gray-100 px-4 py-3 last:border-b-0">
                             <div className="min-w-0 flex-[1_1_200px] text-sm text-gray-900">
                                 {[clientLabel(c), c.clientHost, c.createdAt ? `connected ${ageAgo(c.createdAt)}` : 'connected at an unknown time'].filter(Boolean).join(' · ')} · {c.lastUsedAt ? `last used ${ageAgo(c.lastUsedAt)}` : 'not used yet'}
+                                <ScopeChip scopes={c.scopes} />
                             </div>
                             <button type="button" className={smallButtonClass} onClick={() => setRemoving(c)}>
                                 Remove

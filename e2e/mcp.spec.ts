@@ -40,7 +40,6 @@ test.afterAll(async () => {
     await reader?.client.close();
 });
 
-// First, since a later consent for fewer scopes joins the connection that already has them.
 test('a read-only connection lists no write tools and cannot write', async ({ page }) => {
     const { accessToken } = await connect(page, 'content:read');
     reader = { accessToken, client: await openClient(accessToken) };
@@ -99,7 +98,11 @@ test('a GitHub account that is not on the allowlist cannot connect', async ({ pa
 });
 
 test('Settings lists the connections, and a removed one loses access at once', async ({ page }) => {
+    const listed = page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/mcp/connections');
     await page.goto('/settings');
+    // The read-only and the writing consent of one client are two connections, each with the scopes it was given.
+    const connections = (await (await listed).json()) as { scopes: string[] }[];
+    expect(connections.map((c) => c.scopes)).toEqual([['content:read', 'content:write'], ['content:read']]);
     const section = page.getByRole('region', { name: 'AI connections' });
     await expect(section.getByText(`${mcpUrl()}/mcp`, { exact: true })).toBeVisible();
     const command = section.getByText(`claude mcp add --transport http tumo-issues ${mcpUrl()}/mcp`, { exact: true });
@@ -109,6 +112,8 @@ test('Settings lists the connections, and a removed one loses access at once', a
     const rows = section.getByRole('list', { name: 'AI clients' }).getByRole('listitem');
     await expect(rows).toHaveCount(2);
     await expect(rows.first()).toHaveText(/^Claude Code · claude\.ai · connected .* · last used /);
+    await expect(rows.first().getByText('Read and change issues', { exact: true })).toBeVisible();
+    await expect(section.getByRole('listitem', { name: 'Claude Code, Read only' }).getByText('Read only', { exact: true })).toBeVisible();
 
     const dir = process.env.E2E_SCREENSHOT_DIR;
     if (dir) {

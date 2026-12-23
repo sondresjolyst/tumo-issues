@@ -316,4 +316,6 @@ export interface McpConnection {
     clientHost: string | null;
     createdAt: string | null;
     lastUsedAt: string | null;
+    /** The scopes the owner granted, sorted, such as content:read and content:write. An older API leaves it out. */
+    scopes?: string[];
 }
