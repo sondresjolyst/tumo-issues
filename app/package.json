@@ -18,7 +18,7 @@
     "@dnd-kit/helpers": "0.5.4",
     "@dnd-kit/react": "0.5.4",
     "@heroicons/react": "2.2.0",
-    "@sjolystinnovation/app-kit": "^1.16.0",
+    "@sjolystinnovation/app-kit": "1.16.0",
     "axios": "1.22.0",
     "next": "16.5.3",
     "next-auth": "4.24.15",
