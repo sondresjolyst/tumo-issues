@@ -1,4 +1,4 @@
-FROM node:26.11.1-slim AS builder
+FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS builder
 
 ARG NEXT_PUBLIC_API_URL
 ARG NEXT_PUBLIC_GITHUB_CLIENT_ID
@@ -17,7 +17,7 @@ COPY . .
 ENV NODE_ENV=production
 RUN npm run build
 
-FROM node:26.11.1-slim AS runner
+FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS runner
 
 WORKDIR /app
 ENV NODE_ENV=production
