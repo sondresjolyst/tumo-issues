@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.8.2](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.8.1...app-v0.8.2) (2026-12-28)
+
+
+### Dependencies
+
+* **docker:** update mcr.microsoft.com/dotnet/aspnet to 7307feb ([52e9a8a](https://github.com/sondresjolyst/tumo-issues/commit/52e9a8a1e6114959c9483c2311f6de78364401cb))
+* **docker:** update mcr.microsoft.com/dotnet/sdk to d50f6bd ([52e9a8a](https://github.com/sondresjolyst/tumo-issues/commit/52e9a8a1e6114959c9483c2311f6de78364401cb))
+* **docker:** update node from 26.11.1-slim to 26.15.1-slim ([52e9a8a](https://github.com/sondresjolyst/tumo-issues/commit/52e9a8a1e6114959c9483c2311f6de78364401cb))
+* **npm:** update @dnd-kit/abstract from 0.5.3 to 0.5.4 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update @dnd-kit/collision from 0.5.3 to 0.5.4 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update @dnd-kit/dom from 0.5.3 to 0.5.4 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update @dnd-kit/geometry from 0.5.3 to 0.5.4 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update @dnd-kit/helpers from 0.5.3 to 0.5.4 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update @dnd-kit/react from 0.5.3 to 0.5.4 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update @dnd-kit/state from 0.5.3 to 0.5.4 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update @heroicons/react from ^2.2.0 to 2.2.0 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update @preact/signals-core from 1.14.5 to 1.15.0 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update @sjolystinnovation/app-kit from ^1.16.0 to 1.16.0 ([6e5cd14](https://github.com/sondresjolyst/tumo-issues/commit/6e5cd1431bfed3ec41f4db834564165e9d664da4))
+* **npm:** update axios from ^1.22.0 to 1.22.0 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update next from ^16.4.0 to 16.5.3 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update next-auth from ^4.24.15 to 4.24.15 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update react from ^19.3.0 to 19.3.1 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update react-dom from ^19.3.0 to 19.3.1 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update react-markdown from ^10.1.0 to 10.1.0 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update rehype-sanitize from ^6.0.0 to 6.0.0 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update remark-gfm from ^4.0.1 to 4.0.1 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update sonner from ^2.0.8 to 2.0.8 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+* **npm:** update zod from ^4.6.7 to 4.6.7 ([1e0ba5e](https://github.com/sondresjolyst/tumo-issues/commit/1e0ba5eeec8c4cc8661445d27bd0067fc7160bc1))
+
 ## [0.8.1](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.8.0...app-v0.8.1) (2026-12-23)
 
 

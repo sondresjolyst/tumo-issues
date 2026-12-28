@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.1](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.7.0...api-v0.7.1) (2026-12-28)
+
+
+### Dependencies
+
+* **docker:** update mcr.microsoft.com/dotnet/aspnet to 7307feb ([52e9a8a](https://github.com/sondresjolyst/tumo-issues/commit/52e9a8a1e6114959c9483c2311f6de78364401cb))
+* **docker:** update mcr.microsoft.com/dotnet/sdk to d50f6bd ([52e9a8a](https://github.com/sondresjolyst/tumo-issues/commit/52e9a8a1e6114959c9483c2311f6de78364401cb))
+* **docker:** update node from 26.11.1-slim to 26.15.1-slim ([52e9a8a](https://github.com/sondresjolyst/tumo-issues/commit/52e9a8a1e6114959c9483c2311f6de78364401cb))
+* **nuget:** update Serilog.AspNetCore from 10.0.0 to 11.0.1 ([41a1086](https://github.com/sondresjolyst/tumo-issues/commit/41a1086d2e2d53d54b22c829e88230ee433e8ffc))
+
 ## [0.7.0](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.6.0...api-v0.7.0) (2026-12-23)
 
 
