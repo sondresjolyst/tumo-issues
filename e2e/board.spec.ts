@@ -81,8 +81,13 @@ test('cards move by mouse and keyboard, and filters and the panel work', async (
 
     // Drag a card from the Inbox to the gap between the two cards in Next.
     const dragged = card(inbox, 'Wrong total on the invoice');
+    const lowerCard = next.locator(`[data-issue-id="${bottom}"]`);
+    // After a move the other cards slide to their new spots. A trial hover waits until a card holds still, so the
+    // press lands on the card and not on the spot it is leaving.
+    await dragged.hover({ trial: true });
+    await lowerCard.hover({ trial: true });
     const from = (await dragged.boundingBox())!;
-    const lower = (await next.locator(`[data-issue-id="${bottom}"]`).boundingBox())!;
+    const lower = (await lowerCard.boundingBox())!;
     // The pointer goes past Next to just outside its cards, then back in near their right edge. At this height the dragged
     // card overlaps only the lower card, and it overlaps Next more than the empty lane beside it. So dnd-kit finds the same
     // cards and lanes under it at both spots and picks no new drop target once the pointer is inside. Above the middle of
@@ -323,6 +328,7 @@ test('a long lane scrolls inside the window, and the lane row scrolls sideways o
 /** Drags a card by mouse to a point, drops it once the board is ready for it there, and waits for the saved move. Returns the PUT body. */
 async function dragTo(page: Page, dragged: Locator, to: { x: number; y: number }, ready: () => Promise<unknown>) {
     await dragged.scrollIntoViewIfNeeded();
+    await dragged.hover({ trial: true });
     const from = (await dragged.boundingBox())!;
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
