@@ -42,6 +42,13 @@ public sealed partial class OwnerWriteRunner(
     /// <summary>How long a switch, edit or delete of a rule waits for its send in progress: one GitHub request and its stored answer.</summary>
     public static readonly TimeSpan RuleLockWait = GitHubAppServiceCollectionExtensions.RequestTimeout * 2;
 
+    /// <summary>
+    /// How long a row may stay running before a runner takes it for one a stopped instance left. It is well above one
+    /// run of a row, which waits for its rule lock, a token refresh, the GitHub request and the store of the answer,
+    /// and the store can run twice.
+    /// </summary>
+    public static readonly TimeSpan RunLease = TimeSpan.FromMinutes(3);
+
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly SemaphoreSlim _sending = new(1, 1);
 
@@ -73,17 +80,30 @@ public sealed partial class OwnerWriteRunner(
         }
     }
 
-    /// <summary>Runs the queued rows that are due, one at a time, until none is left. Returns how many it took.</summary>
+    /// <summary>
+    /// Runs the queued rows that are due, one at a time, until none is left. Returns how many it took. It first fails
+    /// the rows a stopped instance left running. A stop lets the row in progress finish and takes no new one, and so
+    /// does a lost lock.
+    /// </summary>
     public async Task<int> DrainAsync(CancellationToken ct)
     {
         await _sending.WaitAsync(ct);
         try
         {
+            await using var sender = await SenderLock.TakeAsync(scopes, logger, ct);
+            await FailInterruptedAsync(ct);
             var count = 0;
-            while (await NextDueAsync(ct) is { } id)
+            try
             {
-                if (await RunAsync(id, ct) is not (RunOutcome.Skipped or RunOutcome.Held))
-                    count++;
+                while (!ct.IsCancellationRequested && await NextDueAsync(ct) is { } id)
+                {
+                    if (await RunAsync(id, sender, CancellationToken.None) is not (RunOutcome.Skipped or RunOutcome.Held))
+                        count++;
+                }
+            }
+            catch (SenderLockLostException ex)
+            {
+                LogLockLost(logger, ex);
             }
             return count;
         }
@@ -114,6 +134,7 @@ public sealed partial class OwnerWriteRunner(
         await _sending.WaitAsync(ct);
         try
         {
+            await using var sender = await SenderLock.TakeAsync(scopes, logger, ct);
             await using (var scope = scopes.CreateAsyncScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -124,16 +145,23 @@ public sealed partial class OwnerWriteRunner(
                     return;
             }
 
-            while (await NextWaitingAsync(ct) is { } id)
+            try
             {
-                switch (await RunAsync(id, ct))
+                while (!ct.IsCancellationRequested && await NextWaitingAsync(ct) is { } id)
                 {
-                    case RunOutcome.Sent:
-                        await RequeueWaitingAsync(ct);
-                        return;
-                    case RunOutcome.Parked or RunOutcome.Unreached or RunOutcome.Held:
-                        return;
+                    switch (await RunAsync(id, sender, CancellationToken.None))
+                    {
+                        case RunOutcome.Sent:
+                            await RequeueWaitingAsync(ct);
+                            return;
+                        case RunOutcome.Parked or RunOutcome.Unreached or RunOutcome.Held:
+                            return;
+                    }
                 }
+            }
+            catch (SenderLockLostException ex)
+            {
+                LogLockLost(logger, ex);
             }
         }
         finally
@@ -162,14 +190,26 @@ public sealed partial class OwnerWriteRunner(
         return null;
     }
 
-    /// <summary>Fails the rows a stopped process left running. Runs once at start, before the first drain.</summary>
-    public async Task<int> FailInterruptedAsync(CancellationToken ct)
+    /// <summary>
+    /// Fails the rows a stopped process left running, once they have run longer than <see cref="RunLease"/>. An
+    /// older release sends without the lock and sets no claim time, so a row it runs gets the time of the first look
+    /// and fails only a lease later. The claim time of a row back in the queue is cleared, so it counts from its next
+    /// claim.
+    /// </summary>
+    internal async Task<int> FailInterruptedAsync(CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var now = time.GetUtcNow();
+        await db.OwnerWrites
+            .Where(w => (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting) && w.ClaimedAt != null)
+            .ExecuteUpdateAsync(s => s.SetProperty(w => w.ClaimedAt, (DateTimeOffset?)null), ct);
+        await db.OwnerWrites
+            .Where(w => w.Status == OwnerWriteStatus.Running && w.ClaimedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(w => w.ClaimedAt, now), ct);
+        var stale = now - RunLease;
         return await db.OwnerWrites
-            .Where(w => w.Status == OwnerWriteStatus.Running)
+            .Where(w => w.Status == OwnerWriteStatus.Running && w.ClaimedAt < stale)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(w => w.Status, OwnerWriteStatus.Failed)
                 .SetProperty(w => w.Code, Interrupted)
@@ -221,13 +261,13 @@ public sealed partial class OwnerWriteRunner(
     /// running with its echo flag set. A row that never reached GitHub is tried again later. One that may have
     /// reached it fails as interrupted and keeps the flag for the echo.
     /// </summary>
-    private async Task<RunOutcome> RunAsync(long id, CancellationToken ct)
+    private async Task<RunOutcome> RunAsync(long id, SenderLock sender, CancellationToken ct)
     {
         // Null while the run has not answered, such as when it threw after ending the row.
         RunOutcome? outcome = null;
         try
         {
-            outcome = await RunRowAsync(id, ct);
+            outcome = await RunRowAsync(id, sender, ct);
             return outcome.Value;
         }
         finally
@@ -262,7 +302,7 @@ public sealed partial class OwnerWriteRunner(
         }
     }
 
-    private async Task<RunOutcome> RunRowAsync(long id, CancellationToken ct)
+    private async Task<RunOutcome> RunRowAsync(long id, SenderLock sender, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var services = scope.ServiceProvider;
@@ -274,14 +314,14 @@ public sealed partial class OwnerWriteRunner(
             .Join(db.RuleRuns, w => w.RuleRunId, r => (long?)r.Id, (w, r) => (long?)r.RuleId)
             .FirstOrDefaultAsync(ct);
         if (ruleId is null)
-            return await RunRowLockedAsync(services, db, id, ct);
+            return await RunRowLockedAsync(services, db, sender, id, ct);
         await db.Database.OpenConnectionAsync(ct);
         try
         {
             await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_lock_shared({RuleLockNamespace}, {(int)ruleId.Value})", ct);
             try
             {
-                return await RunRowLockedAsync(services, db, id, ct);
+                return await RunRowLockedAsync(services, db, sender, id, ct);
             }
             finally
             {
@@ -294,7 +334,7 @@ public sealed partial class OwnerWriteRunner(
         }
     }
 
-    private async Task<RunOutcome> RunRowLockedAsync(IServiceProvider services, AppDbContext db, long id, CancellationToken ct)
+    private async Task<RunOutcome> RunRowLockedAsync(IServiceProvider services, AppDbContext db, SenderLock sender, long id, CancellationToken ct)
     {
         // A rule switched off or deleted ends its writes, but a write queued by a rule transaction that began before
         // the switch, or a close rule comment put back behind its close while the switch ran, can still be queued. It ends here
@@ -312,12 +352,25 @@ public sealed partial class OwnerWriteRunner(
             return RunOutcome.NotSent;
 
         // The claim commits on its own before GitHub is called, so a webhook that echoes the write sees the flag.
-        var claimed = await db.OwnerWrites
-            .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Queued)
-            .ExecuteUpdateAsync(s => s
-                .SetProperty(w => w.Status, OwnerWriteStatus.Running)
-                .SetProperty(w => w.EchoPending, w => w.Kind == OwnerWriteKind.AddLabel || w.Kind == OwnerWriteKind.Comment), ct);
-        if (claimed == 0)
+        // Postgres keeps microseconds, so the claim time is cut to them and can be matched again below.
+        var claimedAt = new DateTimeOffset(now.UtcTicks - (now.UtcTicks % 10), TimeSpan.Zero);
+        bool claimed;
+        try
+        {
+            claimed = await sender.ClaimAsync(id, claimedAt, ct);
+        }
+        catch (SenderLockLostException)
+        {
+            // The claim may have committed before its answer was lost. Back in the queue, the next holder sends it.
+            await db.OwnerWrites
+                .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Running && w.ClaimedAt == claimedAt)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(w => w.Status, OwnerWriteStatus.Queued)
+                    .SetProperty(w => w.EchoPending, false)
+                    .SetProperty(w => w.ClaimedAt, (DateTimeOffset?)null), CancellationToken.None);
+            throw;
+        }
+        if (!claimed)
             return RunOutcome.Skipped;
 
         try
@@ -634,6 +687,9 @@ public sealed partial class OwnerWriteRunner(
             await transaction.CommitAsync(ct);
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The owner write runner lost its lock, so it stops and another instance goes on.")]
+    private static partial void LogLockLost(ILogger logger, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Owner write {WriteId} failed outside GitHub's answers")]
     private static partial void LogRunFailed(ILogger logger, long writeId, Exception exception);

@@ -74,5 +74,11 @@ public sealed class OwnerWrite
     /// <summary>The write is not taken before this time, such as after a rate limit.</summary>
     public DateTimeOffset NotBefore { get; set; }
 
+    /// <summary>
+    /// When the runner took the row, or when a runner first saw it running after an older release took it. A row
+    /// running for longer than <see cref="Runner.OwnerWriteRunner.RunLease"/> belongs to a stopped instance.
+    /// </summary>
+    public DateTimeOffset? ClaimedAt { get; set; }
+
     public DateTimeOffset? FinishedAt { get; set; }
 }
