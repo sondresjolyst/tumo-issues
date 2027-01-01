@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.3](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.7.2...api-v0.7.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **api:** run the startup seeds under an advisory lock ([#76](https://github.com/sondresjolyst/tumo-issues/issues/76)) ([79bb091](https://github.com/sondresjolyst/tumo-issues/commit/79bb09193a4f96cee07395e31de7ed085d5dfb7d))
+* **api:** send owner writes from one instance at a time ([#75](https://github.com/sondresjolyst/tumo-issues/issues/75)) ([42a1ffb](https://github.com/sondresjolyst/tumo-issues/commit/42a1ffbe2b6ee7e510c487009d73061dfd3946dd))
+
 ## [0.7.2](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.7.1...api-v0.7.2) (2027-01-01)
 
 
