@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using TumoIssues.Api.Features.Board;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.Models;
 using TumoIssues.Api.Sync;
 using TumoIssues.Api.Tests.Fakes;
@@ -564,16 +565,26 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [Fact]
-    public async Task Start_builds_links_for_pull_requests_stored_without_them()
+    public async Task Pull_request_write_stamps_the_current_link_rules()
     {
         await PostPullRequestAsync("opened", "Fixes #1", "2026-12-20T09:30:00Z");
-        // As stored before links existed.
+
+        Assert.Equal(PullRequestLinks.RulesVersion, await QueryAsync(db => db.Issues.Where(i => i.Number == 43).Select(i => i.LinksVersion).SingleAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Start_builds_links_for_pull_requests_stored_with_older_rules()
+    {
+        await PostPullRequestAsync("opened", "Fixes #1", "2026-12-20T09:30:00Z");
+        // As stored before the rules changed.
         await QueryAsync(db => db.PullRequestLinks.ExecuteDeleteAsync(Ct));
+        await QueryAsync(db => db.Issues.ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksVersion, PullRequestLinks.RulesVersion - 1), Ct));
 
         await using var restarted = factory.StartAgain();
         restarted.CreateClient().Dispose();
 
         Assert.Equal("1", await LinkedIssueNumbersAsync());
+        Assert.Equal(PullRequestLinks.RulesVersion, await QueryAsync(db => db.Issues.Where(i => i.Number == 43).Select(i => i.LinksVersion).SingleAsync(Ct)));
     }
 
     /// <summary>
