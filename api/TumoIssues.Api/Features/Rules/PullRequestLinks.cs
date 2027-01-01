@@ -63,8 +63,6 @@ public static class PullRequestLinks
             foreach (var pull in pulls)
                 Replace(db, stored[(pull.RepositoryId, pull.Number)], pull.RepositoryId, pull.FullName, pull.Number, pull.Body);
             await db.SaveChangesAsync(ct);
-            // Only once the links are saved. A stop in between leaves the batch stale, and the next start builds the
-            // same links again.
             await db.Issues
                 .Where(i => ids.Contains(i.Id))
                 .ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksVersion, RulesVersion), ct);

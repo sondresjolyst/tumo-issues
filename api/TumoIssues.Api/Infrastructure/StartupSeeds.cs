@@ -11,7 +11,10 @@ namespace TumoIssues.Api.Infrastructure;
 /// </summary>
 public static class StartupSeeds
 {
-    /// <summary>Apart from the AppKit keys 0x4150_504B_4954_xxxx and the two-key locks of the rules.</summary>
+    /// <summary>
+    /// Apart from the AppKit keys 0x4150_504B_4954_xxxx, the column lock 7_301_001 and the two-key locks of the
+    /// rules.
+    /// </summary>
     internal const long LockKey = 0x5449_4953_5345_0001;
 
     public static Task RunAsync(AppDbContext db, OwnerOptions owner, CancellationToken ct)
