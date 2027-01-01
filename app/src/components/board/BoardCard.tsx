@@ -5,6 +5,7 @@ import { SortableKeyboardPlugin } from '@dnd-kit/dom/sortable';
 import { useSortable } from '@dnd-kit/react/sortable';
 import { LabelChip } from '@/components/inbox/LabelChip';
 import type { BoardCard as Card } from '@/services/types';
+import { cardCollision } from './cardCollision';
 
 const cardClass = 'flex w-full flex-col gap-2 rounded-[10px] border bg-white p-3 text-left';
 
@@ -69,6 +70,7 @@ export function BoardCard({ card, index, group, open, onOpen, cardRef }: BoardCa
         group,
         disabled: closed ? closedDisabled : false,
         plugins: sortablePlugins,
+        collisionDetector: cardCollision,
     });
     // A closed card is only a drop target, so cards still drop between closed ones in Done and it carries no drag attributes.
     const attach = useCallback(
