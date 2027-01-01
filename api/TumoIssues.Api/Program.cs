@@ -97,9 +97,7 @@ await app.Services.MigrateAppKitDatabaseAsync<AppDbContext>(app.Configuration);
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    await PullRequestLinks.RebuildAsync(db, CancellationToken.None);
-    // A webhook can store the same entry meanwhile.
-    await db.RetryOnUniqueViolationAsync(() => OwnerIssueBackfill.RunAsync(db, owner.CurrentValue, CancellationToken.None));
+    await StartupSeeds.RunAsync(db, owner.CurrentValue, CancellationToken.None);
 }
 
 app.UseAppKitForwardedHeaders();
