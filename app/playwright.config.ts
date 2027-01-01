@@ -18,6 +18,7 @@ export default defineConfig({
         baseURL: process.env.E2E_BASE_URL,
         viewport: { width: 1280, height: 900 },
         actionTimeout: 10_000,
+        trace: 'retain-on-failure',
         navigationTimeout: 30_000,
     },
     // The suites share one database, so they run one after another in this order.
