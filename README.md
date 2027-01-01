@@ -31,9 +31,9 @@ node e2e/run.mjs
 ```
 
 The run needs Docker, the .NET SDK and Node 24 or later. It starts Postgres in Docker, builds the API and
-runs it on port 5970, builds the app and serves it with Node 26 on port 4470, and starts a fake GitHub on a
-free port. Then the Playwright suites in `e2e/` sign in through the real login page and act on the fake
-GitHub. Everything stops at the end, also when a suite fails. Secrets are made for each run and only live in
+runs it on port 5970, builds the app and serves it with the Node version in `app/.node-version` on port 4470,
+and starts a fake GitHub on a free port. Then the Playwright suites in `e2e/` sign in through the real login
+page and act on the fake GitHub. Everything stops at the end, also when a suite fails. Secrets are made for each run and only live in
 the environment of the processes.
 
 Output goes to `$TMPDIR/tumo-issues-e2e`. Set `E2E_OUTPUT_DIR` to move it, and `E2E_SCREENSHOT_DIR` for
