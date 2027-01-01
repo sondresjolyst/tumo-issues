@@ -434,6 +434,86 @@ test('a folded column stays folded after a reload and takes a dragged card at it
     await expect.poll(() => order(next)).toEqual([pickedId, id, ...before]);
 });
 
+test('a card dragged over a taller card in its lane moves once, when the pointer reaches its landing spot', async ({ page }) => {
+    await page.goto('/board');
+    const next = lane(page, 'Next');
+    await expect(next.locator('[data-issue-id="9101"]')).toBeVisible();
+    const ids = await order(next);
+    // The bug label gives this card a row more than the card above it.
+    const tallIndex = ids.indexOf('9101');
+    expect(tallIndex).toBeGreaterThan(0);
+    const shortId = ids[tallIndex - 1]!;
+    const short = (await next.locator(`[data-issue-id="${shortId}"]`).boundingBox())!;
+    const tall = (await next.locator('[data-issue-id="9101"]').boundingBox())!;
+    const gap = tall.y - (short.y + short.height);
+    // Inside the tall card, above where the short card lands. The tall card still covers this spot once they swap.
+    const stillCovered = tall.y + tall.height - short.height - gap;
+    expect(stillCovered - tall.y).toBeGreaterThan(8);
+    const x = tall.x + tall.width / 2;
+    const over = { x, y: (tall.y + stillCovered) / 2 };
+    const landing = { x, y: tall.y + tall.height - short.height / 2 };
+
+    // Counts every order the lane shows, a frame at a time.
+    const list = next.locator('[data-issue-id]').first().locator('xpath=..');
+    await list.evaluate((el) => {
+        const w = window as unknown as { laneOrders: string[] };
+        const read = () => Array.from(el.querySelectorAll<HTMLElement>('[data-issue-id]'), (e) => e.dataset.issueId).join(',');
+        w.laneOrders = [read()];
+        const sample = () => {
+            const now = read();
+            if (now !== w.laneOrders.at(-1)) w.laneOrders.push(now);
+            requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+    });
+    const orders = () => page.evaluate(() => (window as unknown as { laneOrders: string[] }).laneOrders);
+
+    const start = { x: short.x + short.width / 2, y: short.y + short.height / 2 };
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    const picked = { x: start.x, y: start.y + 8 };
+    await page.mouse.move(picked.x, picked.y, { steps: 2 });
+    const overlay = page.locator('[data-dnd-dragging]');
+    await expect(overlay).toBeVisible();
+    await follow(page, overlay, picked, over);
+    // A swap back and forth needs no pointer move, so the pointer stays a while before the orders are read.
+    await page.waitForTimeout(500);
+    expect(await orders()).toHaveLength(1);
+
+    await follow(page, overlay, over, landing);
+    const swapped = ids.toSpliced(tallIndex - 1, 2, '9101', shortId);
+    await expect.poll(() => order(next)).toEqual(swapped);
+    await page.waitForTimeout(500);
+    expect(await orders()).toEqual([ids.join(','), swapped.join(',')]);
+
+    const saved = savedMove(page);
+    await page.mouse.up();
+    await saved;
+    await page.reload();
+    await expect.poll(() => order(lane(page, 'Next'))).toEqual(swapped);
+
+    // Over the lane header the last card goes to the top of its lane.
+    const lastId = swapped.at(-1)!;
+    const header = (await lane(page, 'Next').getByRole('heading', { name: 'Next' }).boundingBox())!;
+    await dragTo(page, lane(page, 'Next').locator(`[data-issue-id="${lastId}"]`), { x: header.x + header.width / 2, y: header.y + header.height / 2 }, () =>
+        expect.poll(async () => (await order(lane(page, 'Next')))[0], { timeout: 1000 }).toBe(lastId),
+    );
+    await page.reload();
+    await expect.poll(() => order(lane(page, 'Next'))).toEqual([lastId, ...swapped.slice(0, -1)]);
+
+    // In a long lane scrolled to its end, the first card is out of view and the header still takes the card to the top.
+    const inbox = lane(page, 'Inbox');
+    const inboxList = inbox.locator('[data-issue-id]').first().locator('xpath=..');
+    await inboxList.evaluate((e) => e.scrollTo({ top: e.scrollHeight }));
+    const bottomId = (await order(inbox)).at(-1)!;
+    const inboxHeader = (await inbox.getByRole('heading', { name: 'Inbox' }).boundingBox())!;
+    await dragTo(page, inbox.locator(`[data-issue-id="${bottomId}"]`), { x: inboxHeader.x + inboxHeader.width / 2, y: inboxHeader.y + inboxHeader.height / 2 }, () =>
+        expect.poll(async () => (await order(lane(page, 'Inbox')))[0], { timeout: 1000 }).toBe(bottomId),
+    );
+    await page.reload();
+    await expect.poll(async () => (await order(lane(page, 'Inbox')))[0]).toBe(bottomId);
+});
+
 test.describe('on a touch screen', () => {
     test.use({ hasTouch: true });
 

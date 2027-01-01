@@ -142,6 +142,7 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
             .ToListAsync(ct);
         var before = stored.Select(l => l.IssueNumber).ToHashSet();
         var linked = PullRequestLinks.Replace(db, stored, pull.RepositoryId, fullName, pull.Number, pull.Body);
+        pull.LinksVersion = PullRequestLinks.RulesVersion;
 
         if (!before.SetEquals(linked) || (wasOpen && pull.State == IssueState.Closed))
             events.LinksChanged(pull.RepositoryId, before.Union(linked).Order());

@@ -54,6 +54,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             e.HasIndex(i => new { i.RepositoryId, i.Number }).IsUnique();
             // Serves the first-time check of the inbox.
             e.HasIndex(i => new { i.RepositoryId, i.AuthorId, i.CreatedAt });
+            // Serves the link rebuild on every start, which almost always finds nothing.
+            e.HasIndex(i => new { i.LinksVersion, i.Id }).HasFilter("\"IsPullRequest\" AND \"DeletedAt\" IS NULL");
         });
 
         builder.Entity<Comment>(e =>

@@ -5,7 +5,8 @@ namespace TumoIssues.Api.Features.Rules;
 
 /// <summary>
 /// The issues a pull request body closes, the way GitHub reads Closes, Fixes and Resolves. References to another
-/// repository and references inside code are left out.
+/// repository and references inside code are left out. Any change to what it reads needs a higher
+/// <see cref="PullRequestLinks.RulesVersion"/>.
 /// </summary>
 public static partial class ClosingReferences
 {

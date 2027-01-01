@@ -33,4 +33,7 @@ public sealed class Issue
     public DateTimeOffset? LastOwnerReplyAt { get; set; }
     public DateTimeOffset LastOtherActivityAt { get; set; }
     public DateTimeOffset? DeletedAt { get; set; }
+
+    /// <summary>The <see cref="Features.Rules.PullRequestLinks.RulesVersion"/> a pull request's stored links were built with.</summary>
+    public int LinksVersion { get; set; }
 }
