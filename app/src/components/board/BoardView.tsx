@@ -282,7 +282,8 @@ export function BoardView() {
         }
         show({ ...current, columns: moveCard(current.columns, issueId, lane.id, next[laneDropId(lane.id)].indexOf(issueId)).lanes });
 
-        // Once the cards have moved, the dragged card is the target again, so moving on over the same card moves it once more.
+        // Once the cards have moved, the dragged card is the target again, so the pointer can move it on to the next spot.
+        // In its own lane the pointer is over the dragged card after a move, see cardCollision.
         // dnd-kit's own optimistic sorting does this too. The board turns that plugin off, since React renders every move here.
         // The pointer may move on while React renders, so the cards are measured anew and checked at its last spot.
         const { collisionObserver, actions, renderer, registry } = manager;
