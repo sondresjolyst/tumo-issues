@@ -93,7 +93,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26'
+          node-version-file: app/.node-version
           cache: npm
           cache-dependency-path: app/package-lock.json
 
@@ -136,7 +136,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26'
+          node-version-file: app/.node-version
           cache: npm
           cache-dependency-path: app/package-lock.json
 
@@ -150,3 +150,13 @@ jobs:
 
       - name: Run end to end suites
         run: node e2e/run.mjs
+        env:
+          E2E_OUTPUT_DIR: ${{ runner.temp }}/e2e
+
+      - name: Upload end to end output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-output
+          path: ${{ runner.temp }}/e2e
+          retention-days: 7

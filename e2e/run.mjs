@@ -1,6 +1,7 @@
 // Runs the end-to-end suites against the production builds: the API on port 5970 against Postgres in Docker,
-// the app on port 4470 on Node 26, and a fake GitHub on a free port. The MCP endpoint and its sign-in pages are
-// reached on https://localhost:5971 through a small https proxy, as Traefik fronts the API in production.
+// the app on port 4470 on the Node version in app/.node-version, and a fake GitHub on a free port. The MCP endpoint
+// and its sign-in pages are reached on https://localhost:5971 through a small https proxy, as Traefik fronts the API
+// in production.
 // Every secret is made for this run and lives only in the environment of the processes it starts, apart from
 // the certificates, which openssl makes in the run's output folder. Arguments after `node e2e/run.mjs` go to Playwright.
 import { spawn, spawnSync } from 'node:child_process';
@@ -33,6 +34,7 @@ const screenshotDir = process.env.E2E_SCREENSHOT_DIR ?? join(outputDir, 'shots')
 const logDir = join(outputDir, 'logs');
 const secret = (bytes = 32) => randomBytes(bytes).toString('hex');
 const pg = createRequire(join(appDir, 'package.json'))('pg');
+const appNodeVersion = readFileSync(join(appDir, '.node-version'), 'utf8').trim();
 
 const startedAt = Date.now();
 const phases = [];
@@ -265,12 +267,12 @@ async function main() {
     const certs = await phase('make certificates', makeCertificates);
     proxy = await startHttpsProxy(certs);
 
-    // Node 26, Postgres, the API build and the app build run side by side.
-    const node26 = phase('find Node 26', async () => {
-        const found = await capture('npx -y node@26 -p process.execPath', [], { shell: true });
+    // The app's Node, Postgres, the API build and the app build run side by side.
+    const appNode = phase(`find Node ${appNodeVersion}`, async () => {
+        const found = await capture(`npx -y node@${appNodeVersion} -p process.execPath`, [], { shell: true });
         const path = found.stdout.trim();
-        if (found.status !== 0 || !path || !existsSync(path)) throw new Error(`Could not get Node 26 through npx.\n${found.stderr}`);
-        log(`Node 26 at ${path}`);
+        if (found.status !== 0 || !path || !existsSync(path)) throw new Error(`Could not get Node ${appNodeVersion} through npx.\n${found.stderr}`);
+        log(`Node ${appNodeVersion} at ${path}`);
         return path;
     });
     container = `tumo-issues-e2e-${secret(4)}`;
@@ -295,7 +297,7 @@ async function main() {
     const apiBuild = phase('build the API', () =>
         run('api-build', 'dotnet', ['build', apiProject, '-c', 'Release', '--nologo', '-v', 'q'], { cwd: root }));
     const appBuild = phase('build the app', async () =>
-        run('app-build', await node26, [join(appDir, 'node_modules', 'next', 'dist', 'bin', 'next'), 'build'], {
+        run('app-build', await appNode, [join(appDir, 'node_modules', 'next', 'dist', 'bin', 'next'), 'build'], {
             cwd: appDir,
             env: {
                 ...process.env,
@@ -363,7 +365,7 @@ async function main() {
         const serverDir = join(server, '..');
         cpSync(join(appDir, '.next', 'static'), join(serverDir, '.next', 'static'), { recursive: true });
         if (existsSync(join(appDir, 'public'))) cpSync(join(appDir, 'public'), join(serverDir, 'public'), { recursive: true });
-        const child = start('app', await node26, [server], {
+        const child = start('app', await appNode, [server], {
             cwd: serverDir,
             env: {
                 ...process.env,
