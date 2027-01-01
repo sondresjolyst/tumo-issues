@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.2](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.7.1...api-v0.7.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* **api:** update appkit hosting to 2.0.2 ([#69](https://github.com/sondresjolyst/tumo-issues/issues/69)) ([284d8bf](https://github.com/sondresjolyst/tumo-issues/commit/284d8bf092099d7a3f277f3e627c3b9c888db033))
+
+
+### Performance Improvements
+
+* **api:** rebuild pull request links only when the link rules change ([#63](https://github.com/sondresjolyst/tumo-issues/issues/63)) ([7fd5263](https://github.com/sondresjolyst/tumo-issues/commit/7fd5263f590ba5f0592b509eab5b6ceafa6c4de2)), refs [#62](https://github.com/sondresjolyst/tumo-issues/issues/62)
+
 ## [0.7.1](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.7.0...api-v0.7.1) (2026-12-28)
 
 
