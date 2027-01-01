@@ -1,9 +1,8 @@
 namespace TumoIssues.Api.Runner;
 
 /// <summary>
-/// Runs the owner write loop. At start it fails the writes a stopped process left running. Then it sends every
-/// queued write, and waits for <see cref="OwnerWriteRunner.Wake"/> or one minute. A minute with no wake is a tick,
-/// which tries the waiting writes again when the owner has a GitHub token.
+/// Runs the owner write loop. It sends every queued write, and waits for <see cref="OwnerWriteRunner.Wake"/> or one
+/// minute. A minute with no wake is a tick, which tries the waiting writes again when the owner has a GitHub token.
 /// </summary>
 public sealed partial class OwnerWriteService(OwnerWriteRunner runner, ILogger<OwnerWriteService> logger) : BackgroundService
 {
@@ -12,7 +11,6 @@ public sealed partial class OwnerWriteService(OwnerWriteRunner runner, ILogger<O
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await Task.Yield();
-        await GuardAsync(runner.FailInterruptedAsync, stoppingToken);
         while (!stoppingToken.IsCancellationRequested)
         {
             await GuardAsync(runner.DrainAsync, stoppingToken);

@@ -307,17 +307,93 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     }
 
     [Fact]
-    public async Task Interrupted_rows_fail_on_start()
+    public async Task Drain_fails_the_rows_a_stopped_instance_left_running()
     {
         var issue = SeedIssue(1);
         await SeedAsync(issue);
         await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug", OwnerWriteStatus.Running), Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
 
-        await factory.Runner.FailInterruptedAsync(Ct);
+        await factory.DrainAsync();
 
         var writes = await WritesAsync();
-        Assert.Equal([(OwnerWriteStatus.Failed, "interrupted"), (OwnerWriteStatus.Queued, null)], writes.Select(w => (w.Status, w.Code)));
+        Assert.Equal([(OwnerWriteStatus.Failed, "interrupted"), (OwnerWriteStatus.Done, null)], writes.Select(w => (w.Status, w.Code)));
         Assert.NotNull(writes[0].FinishedAt);
+        Assert.Single(RepoRequests());
+    }
+
+    [Fact]
+    public async Task Second_instance_waits_while_the_first_sends_and_leaves_its_write_alone()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"), Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
+        using var release = new ManualResetEventSlim();
+        var sending = BlockFirstLabelSend(release);
+        await using var second = factory.StartAgain();
+        var secondRunner = second.Runner;
+
+        var first = Task.Run(() => factory.DrainAsync(), Ct);
+        Assert.True(await sending.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        var other = Task.Run(() => secondRunner.DrainAsync(Ct), Ct);
+        await WaitUntilAsync(async () => await SenderLockWaitersAsync() == 1 || RepoRequests().Count > 1
+            || (await WritesAsync())[0].Status != OwnerWriteStatus.Running);
+
+        Assert.Single(RepoRequests());
+        Assert.Equal([OwnerWriteStatus.Running, OwnerWriteStatus.Queued], (await WritesAsync()).Select(w => w.Status));
+        release.Set();
+        await Task.WhenAll(first, other).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(2, RepoRequests().Count);
+        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
+    }
+
+    [Fact]
+    public async Task Stop_during_a_send_lets_the_write_finish_and_takes_no_new_one()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"), Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
+        using var release = new ManualResetEventSlim();
+        var sending = BlockFirstLabelSend(release);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        var drain = Task.Run(() => factory.Runner.DrainAsync(stop.Token), Ct);
+        Assert.True(await sending.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        await stop.CancelAsync();
+        release.Set();
+        await drain.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Single(RepoRequests());
+        Assert.Equal([OwnerWriteStatus.Done, OwnerWriteStatus.Queued], (await WritesAsync()).Select(w => w.Status));
+    }
+
+    /// <summary>Makes the first label send wait for <paramref name="release"/>. The semaphore is released once it waits.</summary>
+    private SemaphoreSlim BlockFirstLabelSend(ManualResetEventSlim release)
+    {
+        var sending = new SemaphoreSlim(0);
+        var calls = 0;
+        factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/labels", _ =>
+        {
+            if (Interlocked.Increment(ref calls) > 1)
+                return FakeGitHub.Json(new[] { new GhLabel("bug", "ededed"), new GhLabel("customer", "ededed") });
+            sending.Release();
+            release.Wait(TimeSpan.FromSeconds(30), Ct);
+            return FakeGitHub.Json(new[] { new GhLabel("bug", "ededed") });
+        });
+        return sending;
+    }
+
+    private Task<int> SenderLockWaitersAsync() => _seed.WithDbAsync(db => db.Database
+        .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {SenderLock.Key}")
+        .SingleAsync(Ct));
+
+    private static async Task WaitUntilAsync(Func<Task<bool>> done)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!await done())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The second instance neither waited nor sent within 10 s.");
+            await Task.Delay(20, Ct);
+        }
     }
 
     /// <summary>

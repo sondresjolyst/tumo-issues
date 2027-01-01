@@ -73,16 +73,21 @@ public sealed partial class OwnerWriteRunner(
         }
     }
 
-    /// <summary>Runs the queued rows that are due, one at a time, until none is left. Returns how many it took.</summary>
+    /// <summary>
+    /// Runs the queued rows that are due, one at a time, until none is left. Returns how many it took. It first fails
+    /// the rows a stopped instance left running. A stop lets the row in progress finish and takes no new one.
+    /// </summary>
     public async Task<int> DrainAsync(CancellationToken ct)
     {
         await _sending.WaitAsync(ct);
         try
         {
+            await using var sender = await SenderLock.TakeAsync(scopes, ct);
+            await FailInterruptedAsync(ct);
             var count = 0;
-            while (await NextDueAsync(ct) is { } id)
+            while (!ct.IsCancellationRequested && await NextDueAsync(ct) is { } id)
             {
-                if (await RunAsync(id, ct) is not (RunOutcome.Skipped or RunOutcome.Held))
+                if (await RunAsync(id, CancellationToken.None) is not (RunOutcome.Skipped or RunOutcome.Held))
                     count++;
             }
             return count;
@@ -114,6 +119,7 @@ public sealed partial class OwnerWriteRunner(
         await _sending.WaitAsync(ct);
         try
         {
+            await using var sender = await SenderLock.TakeAsync(scopes, ct);
             await using (var scope = scopes.CreateAsyncScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -124,9 +130,9 @@ public sealed partial class OwnerWriteRunner(
                     return;
             }
 
-            while (await NextWaitingAsync(ct) is { } id)
+            while (!ct.IsCancellationRequested && await NextWaitingAsync(ct) is { } id)
             {
-                switch (await RunAsync(id, ct))
+                switch (await RunAsync(id, CancellationToken.None))
                 {
                     case RunOutcome.Sent:
                         await RequeueWaitingAsync(ct);
@@ -162,8 +168,11 @@ public sealed partial class OwnerWriteRunner(
         return null;
     }
 
-    /// <summary>Fails the rows a stopped process left running. Runs once at start, before the first drain.</summary>
-    public async Task<int> FailInterruptedAsync(CancellationToken ct)
+    /// <summary>
+    /// Fails the rows a stopped process left running. Only a holder of <see cref="SenderLock"/> may call it, since
+    /// then no other instance is sending.
+    /// </summary>
+    internal async Task<int> FailInterruptedAsync(CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
