@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.3](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.8.2...app-v0.8.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* **app:** keep a card dragged over a scrolled lane's header at the top of the lane ([#72](https://github.com/sondresjolyst/tumo-issues/issues/72)) ([8f5d15d](https://github.com/sondresjolyst/tumo-issues/commit/8f5d15dbd1be12ac9d1d3022ca4a430eacce4a25)), refs [#70](https://github.com/sondresjolyst/tumo-issues/issues/70)
+* **app:** move a dragged card past a card in its lane only where it lands ([#67](https://github.com/sondresjolyst/tumo-issues/issues/67)) ([73e4d1e](https://github.com/sondresjolyst/tumo-issues/commit/73e4d1e84e24e6983aa25682f8f3c6c1886dea0a)), refs [#46](https://github.com/sondresjolyst/tumo-issues/issues/46)
+
 ## [0.8.2](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.8.1...app-v0.8.2) (2026-12-28)
 
 
