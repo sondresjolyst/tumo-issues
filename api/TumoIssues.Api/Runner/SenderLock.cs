@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using TumoIssues.Api.Models;
@@ -55,7 +56,7 @@ internal sealed partial class SenderLock : IAsyncDisposable
     /// <summary>
     /// Takes a queued row for sending, on the lock connection, so a claim never runs after that connection and its
     /// lock are gone. False when another run took the row first. Throws <see cref="SenderLockLostException"/> when
-    /// the connection is gone.
+    /// the connection is gone. Other failures, such as a timeout while the lock is still held, are thrown as they are.
     /// </summary>
     public async Task<bool> ClaimAsync(long id, DateTimeOffset now, CancellationToken ct)
     {
@@ -67,7 +68,8 @@ internal sealed partial class SenderLock : IAsyncDisposable
                 WHERE "Id" = {id} AND "Status" = 'Queued'
                 """, ct) == 1;
         }
-        catch (Exception ex) when (ex is DbException or InvalidOperationException)
+        catch (Exception ex) when (ex is DbException or InvalidOperationException
+            && _db.Database.GetDbConnection().State != ConnectionState.Open)
         {
             throw new SenderLockLostException(ex);
         }

@@ -43,8 +43,9 @@ public sealed partial class OwnerWriteRunner(
     public static readonly TimeSpan RuleLockWait = GitHubAppServiceCollectionExtensions.RequestTimeout * 2;
 
     /// <summary>
-    /// How long a row may stay running before a runner takes it for one a stopped instance left. A row runs for at
-    /// most about a minute: the rule lock wait, a token refresh and the GitHub request.
+    /// How long a row may stay running before a runner takes it for one a stopped instance left. It is well above one
+    /// run of a row, which waits for its rule lock, a token refresh, the GitHub request and the store of the answer,
+    /// and the store can run twice.
     /// </summary>
     public static readonly TimeSpan RunLease = TimeSpan.FromMinutes(3);
 
@@ -351,7 +352,25 @@ public sealed partial class OwnerWriteRunner(
             return RunOutcome.NotSent;
 
         // The claim commits on its own before GitHub is called, so a webhook that echoes the write sees the flag.
-        if (!await sender.ClaimAsync(id, now, ct))
+        // Postgres keeps microseconds, so the claim time is cut to them and can be matched again below.
+        var claimedAt = new DateTimeOffset(now.UtcTicks - (now.UtcTicks % 10), TimeSpan.Zero);
+        bool claimed;
+        try
+        {
+            claimed = await sender.ClaimAsync(id, claimedAt, ct);
+        }
+        catch (SenderLockLostException)
+        {
+            // The claim may have committed before its answer was lost. Back in the queue, the next holder sends it.
+            await db.OwnerWrites
+                .Where(w => w.Id == id && w.Status == OwnerWriteStatus.Running && w.ClaimedAt == claimedAt)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(w => w.Status, OwnerWriteStatus.Queued)
+                    .SetProperty(w => w.EchoPending, false)
+                    .SetProperty(w => w.ClaimedAt, (DateTimeOffset?)null), CancellationToken.None);
+            throw;
+        }
+        if (!claimed)
             return RunOutcome.Skipped;
 
         try

@@ -399,7 +399,8 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         await using var _ = services;
 
         var take = SenderLock.TakeAsync(services.GetRequiredService<IServiceScopeFactory>(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
-        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        await WaitUntilAsync(async () => await SenderLockWaitersAsync() == 1);
+        await Task.Delay(TimeSpan.FromSeconds(2), Ct);
         Assert.False(take.IsCompleted);
         await using (var command = new Npgsql.NpgsqlCommand($"SELECT pg_advisory_unlock({SenderLock.Key})", holder))
             await command.ExecuteNonQueryAsync(Ct);
