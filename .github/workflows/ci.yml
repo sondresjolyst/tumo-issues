@@ -150,11 +150,13 @@ jobs:
 
       - name: Run end to end suites
         run: node e2e/run.mjs
+        env:
+          E2E_OUTPUT_DIR: ${{ runner.temp }}/e2e
 
-      - name: Upload Playwright output
+      - name: Upload end to end output
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-output
-          path: /tmp/tumo-issues-e2e/playwright
+          name: e2e-output
+          path: ${{ runner.temp }}/e2e
           retention-days: 7

@@ -54,6 +54,9 @@ async function moveRight(page: Page, title: string) {
     const saved = savedMove(page);
     await page.keyboard.press('Space');
     await saved;
+    // The move is saved before dnd-kit ends the drop, and the other cards only start to slide once it has.
+    await expect(page.locator('[data-dnd-dragging]')).toHaveCount(0);
+    await expect(card(lane(page, 'Next'), title)).toHaveAttribute('aria-pressed', 'false');
 }
 
 test('cards move by mouse and keyboard, and filters and the panel work', async ({ page }) => {
@@ -168,11 +171,13 @@ test('a click on empty board space closes the panel, a click on a card switches 
 
     // A mouse drag of a card, and one over empty space, keep the panel open.
     const held = card(lane(page, 'Inbox'), 'Cannot save my settings');
+    await held.hover({ trial: true });
     const box = (await held.boundingBox())!;
     const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     await page.mouse.move(at.x, at.y);
     await page.mouse.down();
     await page.mouse.move(at.x + 40, at.y + 60, { steps: 8 });
+    await expect(page.locator('[data-dnd-dragging]')).toBeVisible();
     await page.mouse.move(at.x, at.y, { steps: 8 });
     await page.mouse.up();
     const main = (await page.locator('main').boundingBox())!;
