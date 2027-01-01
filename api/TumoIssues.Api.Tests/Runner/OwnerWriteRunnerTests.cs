@@ -347,6 +347,29 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     }
 
     [Fact]
+    public async Task Tick_on_a_second_instance_waits_while_the_first_sends()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"), Write(OwnerWriteKind.AddLabel, issue.Id, "customer", OwnerWriteStatus.Waiting));
+        using var release = new ManualResetEventSlim();
+        var sending = BlockFirstLabelSend(release);
+        await using var second = factory.StartAgain();
+        var secondRunner = second.Runner;
+
+        var first = Task.Run(() => factory.DrainAsync(), Ct);
+        Assert.True(await sending.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        var tick = Task.Run(() => secondRunner.TickAsync(Ct), Ct);
+        await WaitUntilAsync(async () => await SenderLockWaitersAsync() == 1 || RepoRequests().Count > 1);
+
+        Assert.Single(RepoRequests());
+        release.Set();
+        await Task.WhenAll(first, tick).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(2, RepoRequests().Count);
+        Assert.All(await WritesAsync(), w => Assert.Equal(OwnerWriteStatus.Done, w.Status));
+    }
+
+    [Fact]
     public async Task Stop_during_a_send_lets_the_write_finish_and_takes_no_new_one()
     {
         var issue = SeedIssue(1);
