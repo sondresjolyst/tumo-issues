@@ -348,6 +348,24 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     }
 
     [Fact]
+    public async Task A_row_back_in_the_queue_counts_its_lease_from_the_next_claim()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        var requeued = Write(OwnerWriteKind.AddLabel, issue.Id, "bug");
+        requeued.ClaimedAt = DateTimeOffset.UtcNow - OwnerWriteRunner.RunLease - TimeSpan.FromMinutes(1);
+        requeued.NotBefore = DateTimeOffset.UtcNow.AddMinutes(5);
+        await QueueAsync(requeued);
+        await factory.DrainAsync();
+
+        // An older release takes the row again without a claim time of its own.
+        await _seed.WithDbAsync(db => db.OwnerWrites.ExecuteUpdateAsync(s => s.SetProperty(w => w.Status, OwnerWriteStatus.Running), Ct));
+        await factory.DrainAsync();
+
+        Assert.Equal(OwnerWriteStatus.Running, Assert.Single(await WritesAsync()).Status);
+    }
+
+    [Fact]
     public async Task Lost_lock_stops_the_drain_before_the_next_claim()
     {
         var issue = SeedIssue(1);

@@ -7,8 +7,7 @@ namespace TumoIssues.Api.Runner;
 /// <summary>
 /// The Postgres advisory lock the owner write runner holds while it sends. During a rolling update two instances
 /// run at once, and GitHub wants one user's writes made one at a time, so only one instance sends. The lock lives
-/// on its own connection, so a killed instance lets go of it. Each claim runs on that connection and only while the
-/// lock is still held there.
+/// on its own connection, so a killed instance lets go of it. Each claim runs on that connection.
 /// </summary>
 internal sealed partial class SenderLock : IAsyncDisposable
 {
@@ -54,37 +53,25 @@ internal sealed partial class SenderLock : IAsyncDisposable
     }
 
     /// <summary>
-    /// Takes a queued row for sending. False when another run took it first. Throws
-    /// <see cref="SenderLockLostException"/> when the lock is gone, as when its connection broke.
+    /// Takes a queued row for sending, on the lock connection, so a claim never runs after that connection and its
+    /// lock are gone. False when another run took the row first. Throws <see cref="SenderLockLostException"/> when
+    /// the connection is gone.
     /// </summary>
     public async Task<bool> ClaimAsync(long id, DateTimeOffset now, CancellationToken ct)
     {
-        int claimed;
         try
         {
-            claimed = await _db.Database.ExecuteSqlAsync($"""
+            return await _db.Database.ExecuteSqlAsync($"""
                 UPDATE "OwnerWrites"
                 SET "Status" = 'Running', "ClaimedAt" = {now}, "EchoPending" = "Kind" IN ('AddLabel', 'Comment')
                 WHERE "Id" = {id} AND "Status" = 'Queued'
-                    AND EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid = pg_backend_pid()
-                        AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {Key})
-                """, ct);
-            if (claimed == 1)
-                return true;
-            if (await HeldAsync(ct))
-                return false;
+                """, ct) == 1;
         }
         catch (Exception ex) when (ex is DbException or InvalidOperationException)
         {
             throw new SenderLockLostException(ex);
         }
-        throw new SenderLockLostException(null);
     }
-
-    private Task<bool> HeldAsync(CancellationToken ct) => _db.Database.SqlQuery<bool>($"""
-        SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid = pg_backend_pid()
-            AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {Key}) AS "Value"
-        """).SingleAsync(ct);
 
     public async ValueTask DisposeAsync()
     {
