@@ -307,18 +307,86 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     }
 
     [Fact]
-    public async Task Drain_fails_the_rows_a_stopped_instance_left_running()
+    public async Task Drain_fails_only_the_rows_running_longer_than_the_lease()
     {
         var issue = SeedIssue(1);
         await SeedAsync(issue);
-        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug", OwnerWriteStatus.Running), Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
+        var now = DateTimeOffset.UtcNow;
+        var stale = Write(OwnerWriteKind.AddLabel, issue.Id, "bug", OwnerWriteStatus.Running);
+        stale.ClaimedAt = now - OwnerWriteRunner.RunLease - TimeSpan.FromSeconds(10);
+        var fresh = Write(OwnerWriteKind.AddLabel, issue.Id, "question", OwnerWriteStatus.Running);
+        fresh.ClaimedAt = now - TimeSpan.FromMinutes(1);
+        var olderRelease = Write(OwnerWriteKind.AddLabel, issue.Id, "docs", OwnerWriteStatus.Running);
+        await QueueAsync(stale, fresh, olderRelease, Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
 
         await factory.DrainAsync();
 
         var writes = await WritesAsync();
-        Assert.Equal([(OwnerWriteStatus.Failed, "interrupted"), (OwnerWriteStatus.Done, null)], writes.Select(w => (w.Status, w.Code)));
+        Assert.Equal(
+            [(OwnerWriteStatus.Failed, "interrupted"), (OwnerWriteStatus.Running, null), (OwnerWriteStatus.Running, null), (OwnerWriteStatus.Done, null)],
+            writes.Select(w => (w.Status, w.Code)));
         Assert.NotNull(writes[0].FinishedAt);
+        // A row an older release runs has no claim time, so the first look gives it one and the lease starts then.
+        Assert.InRange(writes[2].ClaimedAt!.Value, now - TimeSpan.FromSeconds(5), DateTimeOffset.UtcNow);
         Assert.Single(RepoRequests());
+    }
+
+    [Fact]
+    public async Task A_row_running_without_a_claim_time_fails_one_lease_after_the_first_look()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug", OwnerWriteStatus.Running));
+        await factory.DrainAsync();
+        Assert.Equal(OwnerWriteStatus.Running, Assert.Single(await WritesAsync()).Status);
+
+        factory.Clock.Now = DateTimeOffset.UtcNow + OwnerWriteRunner.RunLease + TimeSpan.FromSeconds(10);
+        await factory.DrainAsync();
+
+        var write = Assert.Single(await WritesAsync());
+        Assert.Equal((OwnerWriteStatus.Failed, "interrupted"), (write.Status, write.Code));
+    }
+
+    [Fact]
+    public async Task Lost_lock_stops_the_drain_before_the_next_claim()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"), Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
+        using var release = new SendGate();
+        var sending = BlockFirstLabelSend(release);
+
+        var drain = Task.Run(() => factory.DrainAsync(), Ct);
+        Assert.True(await sending.WaitAsync(TimeSpan.FromSeconds(30), Ct));
+        Assert.Equal(1, await _seed.WithDbAsync(db => db.Database
+            .SqlQuery<int>($"SELECT count(pg_terminate_backend(pid))::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {SenderLock.Key}")
+            .SingleAsync(Ct)));
+        release.Set();
+        await drain.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Single(RepoRequests());
+        Assert.Equal([OwnerWriteStatus.Done, OwnerWriteStatus.Queued], (await WritesAsync()).Select(w => w.Status));
+    }
+
+    [Fact]
+    public async Task Lock_wait_outlasts_the_command_timeout()
+    {
+        await using var holder = new Npgsql.NpgsqlConnection(factory.ConnectionString);
+        await holder.OpenAsync(Ct);
+        await using (var command = new Npgsql.NpgsqlCommand($"SELECT pg_advisory_lock({SenderLock.Key})", holder))
+            await command.ExecuteNonQueryAsync(Ct);
+        var services = new ServiceCollection()
+            .AddDbContext<AppDbContext>(o => o.UseNpgsql(factory.ConnectionString + ";Command Timeout=1"))
+            .BuildServiceProvider();
+        await using var _ = services;
+
+        var take = SenderLock.TakeAsync(services.GetRequiredService<IServiceScopeFactory>(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, Ct);
+        await Task.Delay(TimeSpan.FromSeconds(3), Ct);
+        Assert.False(take.IsCompleted);
+        await using (var command = new Npgsql.NpgsqlCommand($"SELECT pg_advisory_unlock({SenderLock.Key})", holder))
+            await command.ExecuteNonQueryAsync(Ct);
+
+        await using var taken = await take.WaitAsync(TimeSpan.FromSeconds(10), Ct);
     }
 
     [Fact]
@@ -327,7 +395,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         var issue = SeedIssue(1);
         await SeedAsync(issue);
         await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"), Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
-        using var release = new ManualResetEventSlim();
+        using var release = new SendGate();
         var sending = BlockFirstLabelSend(release);
         await using var second = factory.StartAgain();
         var secondRunner = second.Runner;
@@ -352,7 +420,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         var issue = SeedIssue(1);
         await SeedAsync(issue);
         await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"), Write(OwnerWriteKind.AddLabel, issue.Id, "customer", OwnerWriteStatus.Waiting));
-        using var release = new ManualResetEventSlim();
+        using var release = new SendGate();
         var sending = BlockFirstLabelSend(release);
         await using var second = factory.StartAgain();
         var secondRunner = second.Runner;
@@ -375,7 +443,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         var issue = SeedIssue(1);
         await SeedAsync(issue);
         await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"), Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
-        using var release = new ManualResetEventSlim();
+        using var release = new SendGate();
         var sending = BlockFirstLabelSend(release);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
 
@@ -390,7 +458,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     }
 
     /// <summary>Makes the first label send wait for <paramref name="release"/>. The semaphore is released once it waits.</summary>
-    private SemaphoreSlim BlockFirstLabelSend(ManualResetEventSlim release)
+    private SemaphoreSlim BlockFirstLabelSend(SendGate release)
     {
         var sending = new SemaphoreSlim(0);
         var calls = 0;
@@ -403,6 +471,18 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
             return FakeGitHub.Json(new[] { new GhLabel("bug", "ededed") });
         });
         return sending;
+    }
+
+    /// <summary>Holds a fake send until <see cref="Set"/>. It also lets go when the test ends early, so no send waits on.</summary>
+    private sealed class SendGate : IDisposable
+    {
+        private readonly ManualResetEventSlim _released = new();
+
+        public void Set() => _released.Set();
+
+        public bool Wait(TimeSpan timeout, CancellationToken ct) => _released.Wait(timeout, ct);
+
+        public void Dispose() => _released.Set();
     }
 
     private Task<int> SenderLockWaitersAsync() => _seed.WithDbAsync(db => db.Database
@@ -460,7 +540,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         write.RuleRunId = run.Id;
         await QueueAsync(write);
         using var sending = new SemaphoreSlim(0);
-        using var release = new ManualResetEventSlim();
+        using var release = new SendGate();
         factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/labels", _ =>
         {
             sending.Release();
@@ -590,11 +670,11 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         await AddRuleAsync("customer", "bug");
         await QueueAsync(Write(OwnerWriteKind.AddLabel, 3100000042, "customer"));
         var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var gate = new ManualResetEventSlim();
+        using var gate = new SendGate();
         factory.GitHub.Map(HttpMethod.Post, "/repos/owner/garge-app/issues/42/labels", _ =>
         {
             arrived.TrySetResult();
-            gate.Wait(TimeSpan.FromSeconds(30));
+            gate.Wait(TimeSpan.FromSeconds(30), Ct);
             return FakeGitHub.Json(new[] { new GhLabel("customer", "ededed") });
         });
 
