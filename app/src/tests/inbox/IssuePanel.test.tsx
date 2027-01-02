@@ -448,7 +448,7 @@ describe('IssuePanel', () => {
         render(<Harness />);
 
         const changes = await screen.findByRole('list', { name: 'Recent changes to GitHub' });
-        expect(changes).toHaveTextContent('The comment may have posted. Check GitHub before you send it again.');
+        expect(changes).toHaveTextContent('The comment may have posted, so check GitHub. The same text can go again in 10 minutes. An edited comment goes now.');
         expect(within(changes).queryByRole('button', { name: 'Try again' })).toBeNull();
         await user.click(within(changes).getByRole('button', { name: 'Put back in the reply box' }));
 
