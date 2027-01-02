@@ -5,7 +5,9 @@ using TumoIssues.Api.Features.Board;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.Runner;
+using TumoIssues.Api.Sync;
 
 namespace TumoIssues.Api.Features.Issues;
 
@@ -19,6 +21,18 @@ public sealed record LabelsRequest(string[] Labels);
 
 /// <summary>The answer to a change the runner has not sent yet. <see cref="Status"/> is queued or waitingForSignIn.</summary>
 public sealed record QueuedDto(string Status);
+
+/// <summary>
+/// The answer to a change that went out, when the stored issue cannot show it: <c>alreadyPosted</c> with the issue for
+/// a comment posted a moment ago, or <c>done</c> without it while the issue is not stored the way GitHub has it yet.
+/// </summary>
+public sealed record SentDto(string Status, IssueDetailDto? Issue);
+
+/// <summary>
+/// A panel change for the issue that has not reached GitHub, or failed. <see cref="Status"/> is queued,
+/// waitingForSignIn or failed, and <see cref="Code"/> says why one failed.
+/// </summary>
+public sealed record PanelWriteDto(long Id, OwnerWriteKind Kind, string? Value, string Status, string? Code, DateTimeOffset CreatedAt);
 
 /// <summary>The settings of the issue panel's GitHub changes, from the <c>IssueActions</c> section.</summary>
 public sealed class IssueActionOptions
@@ -73,6 +87,15 @@ public sealed class IssueActionEndpoints : IEndpoint
 {
     public const string Queued = "queued";
     public const string WaitingForSignIn = "waitingForSignIn";
+    public const string Failed = "failed";
+    public const string AlreadyPosted = "alreadyPosted";
+    public const string Done = "done";
+
+    /// <summary>A comment that may have reached GitHub although the write failed, so it is not sent again for a while.</summary>
+    public const string CommentMayHavePosted = "commentMayHavePosted";
+
+    /// <summary>How long a failed panel change stays listed, unless the owner sends the same change again.</summary>
+    public static readonly TimeSpan FailedShown = TimeSpan.FromDays(1);
 
     public void Map(IEndpointRouteBuilder app)
     {
@@ -80,6 +103,7 @@ public sealed class IssueActionEndpoints : IEndpoint
         app.MapPost("/api/issues/{id:long}/comments", CommentAsync).WithValidation<CommentRequest>();
         app.MapPost("/api/issues/{id:long}/state", StateAsync).WithValidation<StateRequest>();
         app.MapPut("/api/issues/{id:long}/labels", LabelsAsync).WithValidation<LabelsRequest>();
+        app.MapGet("/api/issues/{id:long}/writes", WritesAsync);
     }
 
     /// <summary>The issue's repository and number, null for a pull request, a deleted issue or one in a removed repository.</summary>
@@ -139,63 +163,180 @@ public sealed class IssueActionEndpoints : IEndpoint
     }
 
     private static async Task<IResult> CommentAsync(
-        long id, CommentRequest request, AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options, CancellationToken ct)
+        long id, CommentRequest request, AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options,
+        ActionServices services, CancellationToken ct)
     {
-        if (await FindTargetAsync(db, id, ct) is null)
+        if (await FindTargetAsync(db, id, ct) is not { } target)
             return Results.NotFound();
-        return await QueueAndAnswerAsync(db, queue, options, id, [(OwnerWriteKind.Comment, request.Body)], ct);
+        return await QueueAndAnswerAsync(db, queue, options, services, target, id, [(OwnerWriteKind.Comment, request.Body)], ct);
     }
 
     private static async Task<IResult> StateAsync(
-        long id, StateRequest request, AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options, CancellationToken ct)
+        long id, StateRequest request, AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options,
+        ActionServices services, CancellationToken ct)
     {
-        if (await FindTargetAsync(db, id, ct) is null)
+        if (await FindTargetAsync(db, id, ct) is not { } target)
             return Results.NotFound();
         var kind = request.State == IssueState.Closed ? OwnerWriteKind.Close : OwnerWriteKind.Reopen;
-        return await QueueAndAnswerAsync(db, queue, options, id, [(kind, null)], ct);
+        return await QueueAndAnswerAsync(db, queue, options, services, target, id, [(kind, null)], ct);
     }
 
     /// <summary>
-    /// Removes the labels the request leaves out and adds the new ones, one write each. GitHub matches label names
-    /// ignoring case.
+    /// Removes the labels the request leaves out and adds the new ones, one write each, against the labels as they
+    /// will be once the panel's label changes still on the way have gone out. GitHub matches label names ignoring case.
     /// </summary>
     private static async Task<IResult> LabelsAsync(
-        long id, LabelsRequest request, AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options, CancellationToken ct)
+        long id, LabelsRequest request, AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options,
+        ActionServices services, CancellationToken ct)
     {
-        if (await FindTargetAsync(db, id, ct) is null)
+        if (await FindTargetAsync(db, id, ct) is not { } target)
             return Results.NotFound();
-        var stored = (await db.Issues.AsNoTracking().Where(i => i.Id == id).Select(i => i.Labels).SingleAsync(ct))
+        var labels = (await db.Issues.AsNoTracking().Where(i => i.Id == id).Select(i => i.Labels).SingleAsync(ct))
             .Select(l => l.Name.Trim())
             .ToList();
+        var onTheWay = await db.OwnerWrites.AsNoTracking()
+            .Where(w => w.Origin == OwnerWriteOrigin.Panel && w.IssueId == id
+                && (w.Kind == OwnerWriteKind.AddLabel || w.Kind == OwnerWriteKind.RemoveLabel)
+                && (w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting || w.Status == OwnerWriteStatus.Running))
+            .OrderBy(w => w.Id)
+            .Select(w => new { w.Kind, w.Value })
+            .ToListAsync(ct);
+        foreach (var write in onTheWay)
+        {
+            labels.RemoveAll(l => string.Equals(l, write.Value?.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (write.Kind == OwnerWriteKind.AddLabel && write.Value is not null)
+                labels.Add(write.Value.Trim());
+        }
         var wanted = request.Labels.Select(l => l.Trim()).ToList();
         List<(OwnerWriteKind, string?)> writes =
         [
-            .. stored.Where(s => !wanted.Contains(s, StringComparer.OrdinalIgnoreCase)).Select(s => (OwnerWriteKind.RemoveLabel, (string?)s)),
-            .. wanted.Where(w => !stored.Contains(w, StringComparer.OrdinalIgnoreCase)).Select(w => (OwnerWriteKind.AddLabel, (string?)w)),
+            .. labels.Where(s => !wanted.Contains(s, StringComparer.OrdinalIgnoreCase)).Select(s => (OwnerWriteKind.RemoveLabel, (string?)s)),
+            .. wanted.Where(w => !labels.Contains(w, StringComparer.OrdinalIgnoreCase)).Select(w => (OwnerWriteKind.AddLabel, (string?)w)),
         ];
-        return await QueueAndAnswerAsync(db, queue, options, id, writes, ct);
+        return await QueueAndAnswerAsync(db, queue, options, services, target, id, writes, ct);
     }
 
     /// <summary>
-    /// Queues the writes for the runner and waits up to <see cref="IssueActionOptions.WriteWait"/> for them. When all
-    /// went through it answers with the stored issue. A write still in the queue answers <c>queued</c> with 202, and
-    /// one that waits for a sign-in answers <c>waitingForSignIn</c> with 202. Both go to GitHub later by themselves.
+    /// Queues the writes for the runner and waits up to <see cref="IssueActionOptions.WriteWait"/> for them. A failure
+    /// answers with its code. A write still in the queue answers <c>queued</c> with 202, and one that waits for a
+    /// sign-in answers <c>waitingForSignIn</c> with 202. Both go to GitHub later by themselves. When all went through
+    /// it answers with the stored issue.
     /// </summary>
     private static async Task<IResult> QueueAndAnswerAsync(
-        AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options, long id,
+        AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options, ActionServices services, Target target, long id,
         List<(OwnerWriteKind, string?)> writes, CancellationToken ct)
     {
-        var states = await queue.WaitAsync(await queue.AddAsync(OwnerWriteOrigin.Panel, id, writes, ct), options.Value.WriteWait, ct);
+        var queued = await queue.AddAsync(OwnerWriteOrigin.Panel, id, writes, ct);
+        var states = await queue.WaitAsync([.. queued.Select(w => w.Id)], options.Value.WriteWait, ct);
+        var sent = queued.Zip(states).ToList();
+        if (sent.FirstOrDefault(s => s.Second.Status is OwnerWriteStatus.Failed or OwnerWriteStatus.NotAttempted) is { Second: not null } failed)
+            return GitHubErrors.ToResult(PanelCode(failed.First.Kind, failed.Second.Code));
         if (states.Any(s => s.Open))
             return Results.Json(new QueuedDto(Queued), statusCode: StatusCodes.Status202Accepted);
-        if (states.FirstOrDefault(s => s.Status is OwnerWriteStatus.Failed or OwnerWriteStatus.NotAttempted) is { } failed)
-            return GitHubErrors.ToResult(failed.Code);
         if (states.Any(s => s.Status == OwnerWriteStatus.Waiting))
             return Results.Json(new QueuedDto(WaitingForSignIn), statusCode: StatusCodes.Status202Accepted);
-        return await IssueEndpoints.LoadDetailAsync(db, id, ct) is { } detail
-            ? Results.Ok(detail)
-            : Results.Json(new { code = GitHubErrors.IssueGone }, statusCode: StatusCodes.Status404NotFound);
+        return await AnswerSentAsync(db, services, target, id, queued, ct);
+    }
+
+    /// <summary>
+    /// The stored issue after the writes went out. When it does not show them, such as when the store of GitHub's
+    /// answer failed or GitHub said a removed label was not on the issue, the issue is read from GitHub again. A
+    /// comment it still does not show answers <c>done</c> without the issue, so the page loads it again later.
+    /// </summary>
+    private static async Task<IResult> AnswerSentAsync(
+        AppDbContext db, ActionServices services, Target target, long id, IReadOnlyList<QueuedWrite> writes, CancellationToken ct)
+    {
+        var detail = await IssueEndpoints.LoadDetailAsync(db, id, ct);
+        if (detail is not null && !Shows(detail, writes) && writes.Any(w => w.Kind != OwnerWriteKind.Comment))
+        {
+            await RefreshFromGitHubAsync(db, services, target, ct);
+            detail = await IssueEndpoints.LoadDetailAsync(db, id, ct);
+        }
+        if (detail is null)
+            return Results.Json(new { code = GitHubErrors.IssueGone }, statusCode: StatusCodes.Status404NotFound);
+        if (!Shows(detail, writes))
+            return Results.Ok(new SentDto(Done, null));
+        return writes.Any(w => w.Repeated) ? Results.Ok(new SentDto(AlreadyPosted, detail)) : Results.Ok(detail);
+    }
+
+    private static bool Shows(IssueDetailDto detail, IReadOnlyList<QueuedWrite> writes) => writes.All(w => w.Kind switch
+    {
+        OwnerWriteKind.Comment => detail.Comments.Any(c => OwnerWriteRequests.NormalizeBody(c.Body) == OwnerWriteRequests.NormalizeBody(w.Value)),
+        OwnerWriteKind.Close => detail.State == IssueState.Closed,
+        OwnerWriteKind.Reopen => detail.State == IssueState.Open,
+        OwnerWriteKind.AddLabel => detail.Labels.Any(l => SameLabel(l.Name, w.Value)),
+        OwnerWriteKind.RemoveLabel => !detail.Labels.Any(l => SameLabel(l.Name, w.Value)),
+        _ => true,
+    });
+
+    private static bool SameLabel(string? a, string? b) => string.Equals(a?.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Stores the issue as GitHub has it. GitHub's failures leave the stored issue as it was.</summary>
+    private static async Task RefreshFromGitHubAsync(AppDbContext db, ActionServices services, Target target, CancellationToken ct)
+    {
+        GhIssue? fresh;
+        try
+        {
+            fresh = await services.GitHub.GetIssueAsync(target.FullName, target.Number, ct);
+        }
+        catch (Exception ex) when (ex is GitHubUnavailableException or GitHubConfigurationException or GitHubRepositoryGoneException)
+        {
+            return;
+        }
+        if (fresh is null)
+            return;
+        await db.RetryOnUniqueViolationAsync(async () =>
+        {
+            // GitHub's answer for the owner's own change already fired the rules, and a webhook brings anything new.
+            services.Events.Clear();
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            await services.Writer.UpsertIssueAsync(fresh, target.RepositoryId, isNew: false, ct);
+            services.Events.Clear();
+            await transaction.CommitAsync(ct);
+        });
+        db.ChangeTracker.Clear();
+    }
+
+    /// <summary>A failed comment that GitHub may have taken answers so, because it is not sent again for a while.</summary>
+    private static string? PanelCode(OwnerWriteKind kind, string? code) =>
+        kind == OwnerWriteKind.Comment && code is GitHubErrors.Unavailable or OwnerWriteRunner.Interrupted ? CommentMayHavePosted : code;
+
+    /// <summary>
+    /// The panel's changes for the issue that are still on the way to GitHub, and the ones that failed within
+    /// <see cref="FailedShown"/> and were not sent again, oldest first.
+    /// </summary>
+    private static async Task<IResult> WritesAsync(long id, AppDbContext db, TimeProvider time, CancellationToken ct)
+    {
+        var since = time.GetUtcNow() - FailedShown;
+        var panel = db.OwnerWrites.Where(w => w.Origin == OwnerWriteOrigin.Panel && w.IssueId == id);
+        var rows = await panel
+            .Where(w => w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting || w.Status == OwnerWriteStatus.Running
+                || ((w.Status == OwnerWriteStatus.Failed || w.Status == OwnerWriteStatus.NotAttempted) && w.FinishedAt >= since
+                    && !panel.Any(later => later.Id > w.Id && later.Kind == w.Kind && later.Value == w.Value)))
+            .OrderBy(w => w.Id)
+            .AsNoTracking()
+            .ToListAsync(ct);
+        return Results.Ok(rows.Select(w => new PanelWriteDto(
+            w.Id,
+            w.Kind,
+            w.Value,
+            w.Status switch
+            {
+                OwnerWriteStatus.Waiting => WaitingForSignIn,
+                OwnerWriteStatus.Failed or OwnerWriteStatus.NotAttempted => Failed,
+                _ => Queued,
+            },
+            w.Status is OwnerWriteStatus.Failed or OwnerWriteStatus.NotAttempted ? PanelCode(w.Kind, w.Code) : null,
+            w.CreatedAt)));
     }
 
     private sealed record Target(long RepositoryId, string FullName, int Number);
+}
+
+/// <summary>What the issue actions need to read an issue from GitHub again and store it.</summary>
+public sealed class ActionServices(IGitHubAppClient gitHub, IssueWriter writer, RuleEvents events)
+{
+    public IGitHubAppClient GitHub => gitHub;
+    public IssueWriter Writer => writer;
+    public RuleEvents Events => events;
 }

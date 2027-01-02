@@ -12,6 +12,9 @@ public sealed record OwnerWriteState(long Id, OwnerWriteStatus Status, string? C
     public bool Open => Status is OwnerWriteStatus.Queued or OwnerWriteStatus.Running;
 }
 
+/// <summary>One write that <see cref="OwnerWriteRequests.AddAsync"/> queued, or the earlier one a repeated comment answers with.</summary>
+public sealed record QueuedWrite(long Id, OwnerWriteKind Kind, string? Value, bool Repeated);
+
 /// <summary>
 /// Queues GitHub writes as owner writes for the runner, so they go to GitHub as the owner one at a time, and waits a
 /// short time for them to settle.
@@ -34,14 +37,15 @@ public sealed class OwnerWriteRequests(AppDbContext db, IOwnerWriteSignal signal
     /// Queues the writes for one issue in order and returns their IDs. A comment that <paramref name="origin"/>
     /// already asked for answers with that write instead, at any age while it is unsent and for
     /// <see cref="RepeatWindow"/> once it settled, so a retry never posts twice. That includes a comment that failed in
-    /// a way GitHub may have taken it. An issue that is no longer listed fails at once.
+    /// a way GitHub may have taken it. An issue that is no longer listed fails at once. A new write waits as long as a
+    /// queued write GitHub asked to wait, so it never goes out ahead of it.
     /// </summary>
-    public async Task<IReadOnlyList<long>> AddAsync(
+    public async Task<IReadOnlyList<QueuedWrite>> AddAsync(
         OwnerWriteOrigin origin, long issueId, IReadOnlyList<(OwnerWriteKind Kind, string? Value)> writes, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(writes);
         var now = time.GetUtcNow();
-        var ids = new List<long>(writes.Count);
+        var queued = new List<QueuedWrite>(writes.Count);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         if (writes.Any(w => w.Kind == OwnerWriteKind.Comment))
         {
@@ -50,11 +54,17 @@ public sealed class OwnerWriteRequests(AppDbContext db, IOwnerWriteSignal signal
             await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({CommentLockNamespace}, {(int)(issueId ^ (issueId >> 32))})", ct);
         }
         var listed = await Visibility.ListedIssues(db).AnyAsync(i => i.Id == issueId, ct);
+        // A write GitHub turned away is back in the queue with a try counted, and the runner holds back the others
+        // as long. A close rule comment that waits for its close counts no try and holds back nothing.
+        var waitUntil = await db.OwnerWrites
+            .Where(w => w.Status == OwnerWriteStatus.Queued && w.Origin != OwnerWriteOrigin.Bulk && w.Attempts > 0)
+            .MaxAsync(w => (DateTimeOffset?)w.NotBefore, ct);
+        var notBefore = waitUntil > now ? waitUntil.Value : now;
         foreach (var (kind, value) in writes)
         {
             if (kind == OwnerWriteKind.Comment && await RepeatedCommentAsync(origin, issueId, value, now, ct) is { } repeated)
             {
-                ids.Add(repeated);
+                queued.Add(new QueuedWrite(repeated, kind, value, Repeated: true));
                 continue;
             }
             var write = new OwnerWrite
@@ -66,15 +76,15 @@ public sealed class OwnerWriteRequests(AppDbContext db, IOwnerWriteSignal signal
                 Code = listed ? null : GitHubErrors.IssueGone,
                 Origin = origin,
                 CreatedAt = now,
-                NotBefore = now,
+                NotBefore = notBefore,
                 FinishedAt = listed ? null : now,
             };
             db.OwnerWrites.Add(write);
             await db.SaveChangesAsync(ct);
-            ids.Add(write.Id);
+            queued.Add(new QueuedWrite(write.Id, kind, value, Repeated: false));
         }
         await transaction.CommitAsync(ct);
-        return ids;
+        return queued;
     }
 
     private async Task<long?> RepeatedCommentAsync(OwnerWriteOrigin origin, long issueId, string? body, DateTimeOffset now, CancellationToken ct)
@@ -94,7 +104,8 @@ public sealed class OwnerWriteRequests(AppDbContext db, IOwnerWriteSignal signal
         return recent.FirstOrDefault(w => NormalizeBody(w.Value) == normalized)?.Id;
     }
 
-    private static string NormalizeBody(string? body) => (body ?? "").ReplaceLineEndings("\n").Trim();
+    /// <summary>A comment body as the repeat check compares it.</summary>
+    public static string NormalizeBody(string? body) => (body ?? "").ReplaceLineEndings("\n").Trim();
 
     /// <summary>
     /// Wakes the runner and waits up to <paramref name="timeout"/> for every row to settle, then returns how each

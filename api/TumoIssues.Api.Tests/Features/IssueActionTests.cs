@@ -33,6 +33,7 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
 
     private static readonly string[] BugLabels = ["bug"];
     private static readonly string[] BugAndQuestion = ["BUG", "question"];
+    private static readonly string[] AAndB = ["a", "b"];
 
     private readonly ReadSeed _seed = new(factory);
 
@@ -160,7 +161,9 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
         var again = await ActAsync(HttpMethod.Post, $"/api/issues/{issue.Id}/comments", new { body = "On it.\r\n" });
 
         Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), (first.StatusCode, again.StatusCode));
-        Assert.Equal(9001L, Assert.Single((await ReadAsync<IssueDetailDto>(again)).Comments).Id);
+        var answer = await ReadAsync<SentDto>(again);
+        Assert.Equal("alreadyPosted", answer.Status);
+        Assert.Equal(9001L, Assert.Single(answer.Issue!.Comments).Id);
         Assert.Equal(1, CommentPosts());
         Assert.Single(await WritesAsync());
     }
@@ -184,7 +187,7 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
             drain = host.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct);
             var deadline = DateTime.UtcNow.AddSeconds(10);
             while (await check.Database
-                       .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {SenderLock.Key}")
+                       .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {SenderLock.Key} AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")
                        .SingleAsync(Ct) != 1)
             {
                 Assert.True(DateTime.UtcNow < deadline, "The runner never waited for the sender lock.");
@@ -236,7 +239,7 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
         while (true)
         {
             var locks = await check.Database
-                .SqlQuery<bool>($"SELECT granted AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {SenderLock.Key}")
+                .SqlQuery<bool>($"SELECT granted AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {SenderLock.Key} AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")
                 .ToListAsync(Ct);
             if (locks.Count(l => l) == granted && locks.Count(l => !l) == waiting)
                 return;
@@ -329,6 +332,130 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
         Assert.Equal(["Bug", "question"], stored.Labels.Select(l => l.Name));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Label_change_on_the_way_counts_for_the_next_one(bool addFirst)
+    {
+        var issue = SeedIssue(i => i.Labels = [new IssueLabel { Name = "bug", Color = "d73a4a" }]);
+        await SeedAsync(issue);
+        factory.GitHub.Issues[Repo.FullName] = [GitHubIssue(issue, "open", null, T0, "bug")];
+        await using var host = ShortWait();
+        using var client = await ClientAsync(host);
+        string[] first = addFirst ? ["bug", "question"] : [];
+        string[] second = addFirst ? ["bug"] : ["bug"];
+
+        var queued = await client.PutAsJsonAsync($"/api/issues/{issue.Id}/labels", new { labels = first }, Ct);
+        var next = await client.PutAsJsonAsync($"/api/issues/{issue.Id}/labels", new { labels = second }, Ct);
+
+        Assert.Equal((HttpStatusCode.Accepted, HttpStatusCode.Accepted), (queued.StatusCode, next.StatusCode));
+        Assert.Equal(
+            addFirst ? [(OwnerWriteKind.AddLabel, "question"), (OwnerWriteKind.RemoveLabel, "question")] : [(OwnerWriteKind.RemoveLabel, "bug"), (OwnerWriteKind.AddLabel, "bug")],
+            (await WritesAsync()).Select(w => (w.Kind, w.Value)));
+        await host.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct);
+        var stored = await _seed.WithDbAsync(db => db.Issues.SingleAsync(i => i.Id == issue.Id, Ct));
+        Assert.Equal(["bug"], stored.Labels.Select(l => l.Name));
+    }
+
+    [Fact]
+    public async Task Removed_label_that_github_no_longer_had_answers_with_the_issue_read_from_github()
+    {
+        var issue = SeedIssue(i => i.Labels = [new IssueLabel { Name = "bug", Color = "d73a4a" }]);
+        await SeedAsync(issue);
+        // Someone removed the label on GitHub, and its webhook has not come yet.
+        factory.GitHub.Issues[Repo.FullName] = [GitHubIssue(issue, "open", null, T0)];
+
+        var response = await ActAsync(HttpMethod.Put, $"/api/issues/{issue.Id}/labels", new { labels = Array.Empty<string>() });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty((await ReadAsync<IssueDetailDto>(response)).Labels);
+        Assert.Equal(OwnerWriteStatus.Unchanged, Assert.Single(await WritesAsync()).Status);
+        Assert.Empty((await _seed.WithDbAsync(db => db.Issues.SingleAsync(i => i.Id == issue.Id, Ct))).Labels);
+    }
+
+    [Fact]
+    public async Task A_failure_answers_before_a_change_still_queued()
+    {
+        var issue = SeedIssue();
+        await SeedAsync(issue);
+        factory.GitHub.Map(HttpMethod.Post, $"{IssuePath}/labels", r => JsonElement.Parse(r.Body).GetProperty("labels")[0].GetString() == "a"
+            ? FakeGitHub.Json(new { message = "no" }, HttpStatusCode.UnprocessableEntity)
+            : FakeGitHub.Json(new { message = "slow down" }, HttpStatusCode.TooManyRequests));
+        await using var host = ShortWait();
+
+        var response = await ActAsync(HttpMethod.Put, $"/api/issues/{issue.Id}/labels", new { labels = AAndB }, host);
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Equal("githubRejected", await CodeOfAsync(response));
+        Assert.Equal([OwnerWriteStatus.Failed, OwnerWriteStatus.Queued], (await WritesAsync()).Select(w => w.Status));
+    }
+
+    [Fact]
+    public async Task New_change_waits_behind_a_write_github_asked_to_wait()
+    {
+        var issue = SeedIssue();
+        await SeedAsync(issue);
+        MapComment(9001, "On it.");
+        var waitUntil = DateTimeOffset.UtcNow.AddHours(1);
+        await _seed.SaveAsync(db => db.OwnerWrites.Add(new OwnerWrite
+        {
+            Kind = OwnerWriteKind.AddLabel, IssueId = issue.Id, Value = "x", Status = OwnerWriteStatus.Queued, Origin = OwnerWriteOrigin.Agent,
+            Attempts = 1, CreatedAt = DateTimeOffset.UtcNow, NotBefore = waitUntil,
+        }));
+        await using var host = ShortWait();
+
+        var response = await ActAsync(HttpMethod.Post, $"/api/issues/{issue.Id}/comments", new { body = "On it." }, host);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Equal(0, CommentPosts());
+        Assert.Equal(waitUntil, (await WritesAsync()).Single(w => w.Origin == OwnerWriteOrigin.Panel).NotBefore, TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
+    public async Task Panel_comment_is_no_repeat_of_the_same_agent_comment()
+    {
+        var issue = SeedIssue();
+        await SeedAsync(issue);
+        MapComment(9001, "On it.");
+        await _seed.SaveAsync(db => db.OwnerWrites.Add(new OwnerWrite
+        {
+            Kind = OwnerWriteKind.Comment, IssueId = issue.Id, Value = "On it.", Status = OwnerWriteStatus.Done, Origin = OwnerWriteOrigin.Agent,
+            CreatedAt = DateTimeOffset.UtcNow, NotBefore = DateTimeOffset.UtcNow, FinishedAt = DateTimeOffset.UtcNow,
+        }));
+
+        var response = await ActAsync(HttpMethod.Post, $"/api/issues/{issue.Id}/comments", new { body = "On it." });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(1, CommentPosts());
+    }
+
+    [Fact]
+    public async Task Writes_list_the_panel_changes_on_the_way_and_the_failed_ones_not_sent_again()
+    {
+        var issue = SeedIssue();
+        await SeedAsync(issue);
+        var now = DateTimeOffset.UtcNow;
+        OwnerWrite Row(OwnerWriteKind kind, string? value, OwnerWriteStatus status, string? code = null, OwnerWriteOrigin origin = OwnerWriteOrigin.Panel) => new()
+        {
+            Kind = kind, IssueId = issue.Id, Value = value, Status = status, Code = code, Origin = origin, CreatedAt = now, NotBefore = now,
+            FinishedAt = status is OwnerWriteStatus.Queued or OwnerWriteStatus.Waiting ? null : now,
+        };
+        await _seed.SaveAsync(db => db.OwnerWrites.AddRange(
+            Row(OwnerWriteKind.Comment, "Sent again later", OwnerWriteStatus.Failed, GitHubErrors.Forbidden),
+            Row(OwnerWriteKind.Comment, "Maybe posted", OwnerWriteStatus.Failed, GitHubErrors.Unavailable),
+            Row(OwnerWriteKind.Close, null, OwnerWriteStatus.Done),
+            Row(OwnerWriteKind.AddLabel, "bug", OwnerWriteStatus.Waiting),
+            Row(OwnerWriteKind.AddLabel, "agent", OwnerWriteStatus.Queued, origin: OwnerWriteOrigin.Agent),
+            Row(OwnerWriteKind.Comment, "Sent again later", OwnerWriteStatus.Queued)));
+
+        var response = await SendAsync(HttpMethod.Get, $"/api/issues/{issue.Id}/writes", new { });
+
+        var writes = await ReadAsync<PanelWriteDto[]>(response);
+        Assert.Equal(
+            [("Maybe posted", "failed", "commentMayHavePosted"), ("bug", "waitingForSignIn", null), ("Sent again later", "queued", null)],
+            writes.Select(w => (w.Value, w.Status, w.Code)));
+    }
+
     [Fact]
     public async Task Set_labels_that_the_issue_has_already_answers_without_a_write()
     {
@@ -366,7 +493,7 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.BadGateway, HttpStatusCode.ServiceUnavailable, "githubUnavailable")]
+    [InlineData(HttpStatusCode.BadGateway, HttpStatusCode.ServiceUnavailable, "commentMayHavePosted")]
     [InlineData(HttpStatusCode.Forbidden, HttpStatusCode.Forbidden, "githubForbidden")]
     [InlineData(HttpStatusCode.UnprocessableEntity, HttpStatusCode.UnprocessableEntity, "githubRejected")]
     [InlineData(HttpStatusCode.NotFound, HttpStatusCode.NotFound, "issueGone")]
@@ -554,8 +681,10 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
         }
         else
         {
+            // The stored issue does not show the comment yet, so the panel loads it again later.
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            Assert.Empty((await ReadAsync<IssueDetailDto>(response)).Comments);
+            var sent = await ReadAsync<SentDto>(response);
+            Assert.Equal(("done", (IssueDetailDto?)null), (sent.Status, sent.Issue));
         }
         Assert.Equal(OwnerWriteStatus.Done, Assert.Single(await WritesAsync()).Status);
         Assert.Equal(1, CommentPosts());

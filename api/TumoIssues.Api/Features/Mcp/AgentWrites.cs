@@ -32,8 +32,8 @@ public sealed class AgentWrites(AppDbContext db, IOwnerWriteSignal signal, Owner
     /// </summary>
     public async Task<AgentWriteResult> QueueAsync(OwnerWriteKind kind, long issueId, string? value, CancellationToken ct)
     {
-        var ids = await _queue.AddAsync(OwnerWriteOrigin.Agent, issueId, [(kind, value)], ct);
-        var state = (await _queue.WaitAsync(ids, options.Value.WriteWait, ct))[0];
+        var queued = await _queue.AddAsync(OwnerWriteOrigin.Agent, issueId, [(kind, value)], ct);
+        var state = (await _queue.WaitAsync([.. queued.Select(w => w.Id)], options.Value.WriteWait, ct))[0];
         return Result(state.Id, state.Status, state.Code);
     }
 

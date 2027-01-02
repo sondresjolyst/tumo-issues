@@ -48,6 +48,7 @@ builder.Services.AddScoped<CloseRule>();
 builder.Services.AddScoped<RuleEngine>();
 builder.Services.AddSingleton<OwnerWriteWaiter>();
 builder.Services.AddScoped<OwnerWriteRequests>();
+builder.Services.AddScoped<ActionServices>();
 builder.Services.Configure<IssueActionOptions>(builder.Configuration.GetSection("IssueActions"));
 builder.Services.AddSingleton<OwnerWriteRunner>();
 builder.Services.AddSingleton<IOwnerWriteSignal>(sp => sp.GetRequiredService<OwnerWriteRunner>());
