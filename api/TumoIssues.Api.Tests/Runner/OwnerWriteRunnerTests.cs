@@ -669,7 +669,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     }
 
     [Fact]
-    public async Task Failure_before_github_was_called_tries_the_row_again()
+    public async Task Failure_before_github_was_called_tries_the_row_again_with_no_try_counted()
     {
         var issue = SeedIssue(1);
         await SeedAsync(issue);
@@ -682,7 +682,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
 
         Assert.Empty(RepoRequests());
         var write = Assert.Single(await WritesAsync());
-        Assert.Equal((OwnerWriteStatus.Queued, 1, false), (write.Status, write.Attempts, write.EchoPending));
+        Assert.Equal((OwnerWriteStatus.Queued, 0, false), (write.Status, write.Attempts, write.EchoPending));
         Assert.True(write.NotBefore > DateTimeOffset.UtcNow);
     }
 

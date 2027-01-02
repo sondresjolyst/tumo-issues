@@ -34,6 +34,8 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
     private static readonly string[] BugLabels = ["bug"];
     private static readonly string[] BugAndQuestion = ["BUG", "question"];
     private static readonly string[] AAndB = ["a", "b"];
+    private static readonly string[] QuestionNames = ["question"];
+    private static readonly string[] WontfixNames = ["wontfix"];
 
     private readonly ReadSeed _seed = new(factory);
 
@@ -450,6 +452,90 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
     }
 
     [Fact]
+    public async Task Label_changes_queue_exactly_the_labels_added_and_removed()
+    {
+        var issue = SeedIssue(i => i.Labels = [new IssueLabel { Name = "bug", Color = "d73a4a" }, new IssueLabel { Name = "wontfix", Color = "ffffff" }]);
+        await SeedAsync(issue);
+        factory.GitHub.Issues[Repo.FullName] = [GitHubIssue(issue, "open", null, T0, "bug", "wontfix")];
+        // An add of customer is still on the way, and the stored labels do not show it yet.
+        await _seed.SaveAsync(db => db.OwnerWrites.Add(new OwnerWrite
+        {
+            Kind = OwnerWriteKind.AddLabel, IssueId = issue.Id, Value = "customer", Status = OwnerWriteStatus.Waiting, Origin = OwnerWriteOrigin.Panel,
+            CreatedAt = DateTimeOffset.UtcNow, NotBefore = DateTimeOffset.UtcNow,
+        }));
+
+        var response = await ActAsync(HttpMethod.Post, $"/api/issues/{issue.Id}/labels/changes", new { add = QuestionNames, remove = WontfixNames });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(
+            [(OwnerWriteKind.AddLabel, "customer", OwnerWriteStatus.Waiting), (OwnerWriteKind.RemoveLabel, "wontfix", OwnerWriteStatus.Done),
+                (OwnerWriteKind.AddLabel, "question", OwnerWriteStatus.Done)],
+            (await WritesAsync()).Select(w => (w.Kind, w.Value, w.Status)));
+        Assert.Equal(["bug", "question"], (await ReadAsync<IssueDetailDto>(response)).Labels.Select(l => l.Name));
+    }
+
+    [Fact]
+    public async Task Label_changes_refuse_an_empty_change()
+    {
+        var issue = SeedIssue();
+        await SeedAsync(issue);
+
+        var response = await SendAsync(HttpMethod.Post, $"/api/issues/{issue.Id}/labels/changes", new { add = Array.Empty<string>(), remove = Array.Empty<string>() });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(await WritesAsync());
+    }
+
+    [Fact]
+    public async Task Issue_read_again_after_a_lost_store_fires_the_label_rule()
+    {
+        var issue = SeedIssue();
+        await SeedAsync(issue);
+        factory.GitHub.Issues[Repo.FullName] = [GitHubIssue(issue, "open", null, T0)];
+        var rule = await _seed.WithDbAsync(async db =>
+        {
+            var added = new Rule
+            {
+                Name = "Questions get triaged", Enabled = true, Trigger = RuleTrigger.LabelAdded, TriggerLabel = "question",
+                Actions = [new RuleAction { Kind = RuleActionKind.MarkTriaged }],
+            };
+            db.Rules.Add(added);
+            await db.SaveChangesAsync(Ct);
+            return added;
+        });
+        try
+        {
+            var fails = new LabelStoreFails(times: 1);
+            await using var failing = factory.WithWebHostBuilder(b => b.ConfigureServices(s => s.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(fails))));
+
+            var response = await ActAsync(HttpMethod.Post, $"/api/issues/{issue.Id}/labels/changes", new { add = QuestionNames, remove = Array.Empty<string>() }, failing);
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(["question"], (await ReadAsync<IssueDetailDto>(response)).Labels.Select(l => l.Name));
+            Assert.Contains(await _seed.WithDbAsync(db => db.RuleRuns.AsNoTracking().ToListAsync(Ct)), r => r.RuleId == rule.Id);
+        }
+        finally
+        {
+            await _seed.WithDbAsync(db => db.Rules.Where(r => r.Id == rule.Id).ExecuteDeleteAsync(Ct));
+        }
+    }
+
+    [Fact]
+    public async Task Issue_that_cannot_be_stored_again_answers_done()
+    {
+        var issue = SeedIssue();
+        await SeedAsync(issue);
+        factory.GitHub.Issues[Repo.FullName] = [GitHubIssue(issue, "open", null, T0)];
+        await using var failing = factory.WithWebHostBuilder(b => b.ConfigureServices(s =>
+            s.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(new LabelStoreFails(times: int.MaxValue)))));
+
+        var response = await ActAsync(HttpMethod.Post, $"/api/issues/{issue.Id}/labels/changes", new { add = QuestionNames, remove = Array.Empty<string>() }, failing);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("done", (await ReadAsync<SentDto>(response)).Status);
+    }
+
+    [Fact]
     public async Task Panel_comment_is_no_repeat_of_the_same_agent_comment()
     {
         var issue = SeedIssue();
@@ -748,6 +834,18 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
         Assert.Equal("planConflict", await CodeOfAsync(response));
         Assert.Equal(DoneId, (await _seed.WithDbAsync(db => db.PlanItems.SingleAsync(p => p.IssueId == issue.Id, Ct))).ColumnId);
+    }
+
+    /// <summary>Fails the first <paramref name="times"/> saves that change an issue's labels, as a lost connection would.</summary>
+    private sealed class LabelStoreFails(int times) : SaveChangesInterceptor
+    {
+        private int _left = times;
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
+            eventData.Context!.ChangeTracker.Entries<Issue>().Any(e => e.State == EntityState.Modified) && Interlocked.Decrement(ref _left) >= 0
+                ? throw new InvalidOperationException("The write failed.")
+                : ValueTask.FromResult(result);
     }
 
     /// <summary>Moves the plan item to Done from another connection right before the save, as a webhook closing the issue would.</summary>

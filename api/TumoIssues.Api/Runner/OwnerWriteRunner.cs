@@ -491,8 +491,9 @@ public sealed partial class OwnerWriteRunner(
     }
 
     /// <summary>
-    /// Ends a row whose run failed outside GitHub's answers. Without a GitHub call it goes back to the queue, up to
-    /// <see cref="MaxAttempts"/> tries. After the call started, whether GitHub took it is not known.
+    /// Ends a row whose run failed outside GitHub's answers. Without a GitHub call it goes back to the queue and waits
+    /// <see cref="RetryWait"/>, with no try counted, since GitHub never saw it. After the call started, whether GitHub
+    /// took it is not known.
     /// </summary>
     private async Task EndBrokenRunAsync(AppDbContext db, long id, bool sent)
     {
@@ -508,10 +509,7 @@ public sealed partial class OwnerWriteRunner(
         }
         var notBefore = now + RetryWait;
         await row.ExecuteUpdateAsync(s => s
-            .SetProperty(w => w.Status, w => w.Attempts + 1 >= MaxAttempts ? OwnerWriteStatus.Failed : OwnerWriteStatus.Queued)
-            .SetProperty(w => w.Code, w => w.Attempts + 1 >= MaxAttempts ? Interrupted : null)
-            .SetProperty(w => w.FinishedAt, w => w.Attempts + 1 >= MaxAttempts ? now : null)
-            .SetProperty(w => w.Attempts, w => w.Attempts + 1)
+            .SetProperty(w => w.Status, OwnerWriteStatus.Queued)
             .SetProperty(w => w.EchoPending, false)
             .SetProperty(w => w.NotBefore, notBefore), CancellationToken.None);
     }

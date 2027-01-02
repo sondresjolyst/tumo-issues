@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
 
 namespace TumoIssues.Api.Features.Rules;
 
@@ -77,6 +78,7 @@ public sealed class CloseRule(AppDbContext db, TimeProvider time)
         await db.SaveChangesAsync(ct);
 
         // Saved one by one, so the close gets the lower ID and the runner sends it before the comment.
+        var notBefore = await OwnerWriteRequests.QueueTimeAsync(db, now, ct);
         var closeWrite = Write(OwnerWriteKind.Close, null, 0);
         await db.SaveChangesAsync(ct);
         var commentWrite = Write(OwnerWriteKind.Comment, comment, 1);
@@ -98,7 +100,7 @@ public sealed class CloseRule(AppDbContext db, TimeProvider time)
                 RuleRunId = run.Id,
                 Position = position,
                 CreatedAt = now,
-                NotBefore = now,
+                NotBefore = notBefore,
             };
             db.OwnerWrites.Add(write);
             return write;

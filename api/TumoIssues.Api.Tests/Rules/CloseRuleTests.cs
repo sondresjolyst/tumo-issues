@@ -208,6 +208,28 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
     }
 
+    [Fact]
+    public async Task Close_and_its_comment_wait_behind_a_write_github_asked_to_wait()
+    {
+        var waitUntil = DateTimeOffset.UtcNow.AddHours(1);
+        await QueryAsync(db =>
+        {
+            db.OwnerWrites.Add(new OwnerWrite
+            {
+                Kind = OwnerWriteKind.AddLabel, IssueId = 1, Value = "x", Status = OwnerWriteStatus.Queued, Origin = OwnerWriteOrigin.Agent,
+                Attempts = 1, CreatedAt = DateTimeOffset.UtcNow, NotBefore = waitUntil,
+            });
+            return db.SaveChangesAsync(Ct);
+        });
+        await IssueAsync();
+
+        await PullAsync(10, "Fixes #1", PullState.Merged, 9);
+
+        var writes = (await WritesAsync()).Where(w => w.Origin == OwnerWriteOrigin.Rule).ToList();
+        Assert.Equal([OwnerWriteKind.Close, OwnerWriteKind.Comment], writes.Select(w => w.Kind));
+        Assert.All(writes, w => Assert.Equal(waitUntil, w.NotBefore, TimeSpan.FromMilliseconds(1)));
+    }
+
     private Task<List<int>> LinkedPullNumbersAsync() =>
         QueryAsync(db => db.PullRequestLinks.OrderBy(l => l.PullRequestNumber).Select(l => l.PullRequestNumber).ToListAsync(Ct));
 

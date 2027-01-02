@@ -19,6 +19,9 @@ public sealed record StateRequest(IssueState State);
 
 public sealed record LabelsRequest(string[] Labels);
 
+/// <summary>The labels the owner added and removed in the panel. Labels it left alone stay as they are on GitHub.</summary>
+public sealed record LabelChangesRequest(string[] Add, string[] Remove);
+
 /// <summary>The answer to a change the runner has not sent yet. <see cref="Status"/> is queued or waitingForSignIn.</summary>
 public sealed record QueuedDto(string Status);
 
@@ -78,6 +81,19 @@ public sealed class LabelsRequestValidator : AbstractValidator<LabelsRequest>
     }
 }
 
+public sealed class LabelChangesRequestValidator : AbstractValidator<LabelChangesRequest>
+{
+    public LabelChangesRequestValidator()
+    {
+        RuleFor(r => r.Add).NotNull();
+        RuleFor(r => r.Remove).NotNull();
+        RuleFor(r => r).Must(r => r.Add is null || r.Remove is null || r.Add.Length + r.Remove.Length is > 0 and <= LabelsRequestValidator.MaxLabels)
+            .WithMessage($"Change from 1 to {LabelsRequestValidator.MaxLabels} labels.");
+        RuleForEach(r => r.Add).NotEmpty().MaximumLength(LabelsRequestValidator.MaxLabelLength);
+        RuleForEach(r => r.Remove).NotEmpty().MaximumLength(LabelsRequestValidator.MaxLabelLength);
+    }
+}
+
 /// <summary>
 /// What the owner does to an issue. Comments, state and labels go to the owner write runner, which sends them to
 /// GitHub as the owner one at a time with the other owner writes and stores GitHub's answer with the rules it fires.
@@ -109,6 +125,7 @@ public sealed class IssueActionEndpoints : IEndpoint
         app.MapPost("/api/issues/{id:long}/comments", CommentAsync).WithValidation<CommentRequest>();
         app.MapPost("/api/issues/{id:long}/state", StateAsync).WithValidation<StateRequest>();
         app.MapPut("/api/issues/{id:long}/labels", LabelsAsync).WithValidation<LabelsRequest>();
+        app.MapPost("/api/issues/{id:long}/labels/changes", LabelChangesAsync).WithValidation<LabelChangesRequest>();
         app.MapGet("/api/issues/{id:long}/writes", WritesAsync);
     }
 
@@ -188,8 +205,26 @@ public sealed class IssueActionEndpoints : IEndpoint
     }
 
     /// <summary>
-    /// Removes the labels the request leaves out and adds the new ones, one write each, against the labels as they
-    /// will be once the panel's label changes still on the way have gone out. GitHub matches label names ignoring case.
+    /// Queues one write per label the owner removed, then one per label added, exactly as sent.
+    /// </summary>
+    private static async Task<IResult> LabelChangesAsync(
+        long id, LabelChangesRequest request, AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options,
+        ActionServices services, CancellationToken ct)
+    {
+        if (await FindTargetAsync(db, id, ct) is not { } target)
+            return Results.NotFound();
+        List<(OwnerWriteKind, string?)> writes =
+        [
+            .. request.Remove.Select(l => (OwnerWriteKind.RemoveLabel, (string?)l.Trim())),
+            .. request.Add.Select(l => (OwnerWriteKind.AddLabel, (string?)l.Trim())),
+        ];
+        return await QueueAndAnswerAsync(db, queue, options, services, target, id, writes, ct);
+    }
+
+    /// <summary>
+    /// The whole label set, as an older app sends it. It removes the labels the request leaves out and adds the new
+    /// ones, one write each, against the labels as they will be once the panel's label changes still on the way have
+    /// gone out. GitHub matches label names ignoring case.
     /// </summary>
     private static async Task<IResult> LabelsAsync(
         long id, LabelsRequest request, AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options,
@@ -277,7 +312,11 @@ public sealed class IssueActionEndpoints : IEndpoint
 
     private static bool SameLabel(string? a, string? b) => string.Equals(a?.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Stores the issue as GitHub has it. GitHub's failures leave the stored issue as it was.</summary>
+    /// <summary>
+    /// Stores the issue as GitHub has it and fires the rules the stored change reports. When the store of GitHub's
+    /// answer failed, those rules have not run yet, and ones that did run have the same event keys. A failure here
+    /// leaves the stored issue as it was, and the webhook brings the rest.
+    /// </summary>
     private static async Task RefreshFromGitHubAsync(AppDbContext db, ActionServices services, Target target, CancellationToken ct)
     {
         GhIssue? fresh;
@@ -291,16 +330,29 @@ public sealed class IssueActionEndpoints : IEndpoint
         }
         if (fresh is null)
             return;
-        await db.RetryOnUniqueViolationAsync(async () =>
+        try
         {
-            // GitHub's answer for the owner's own change already fired the rules, and a webhook brings anything new.
+            var queued = await db.RetryOnUniqueViolationAsync(async () =>
+            {
+                // What a failed try reported is gone with its rollback.
+                services.Events.Clear();
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+                await services.Writer.UpsertIssueAsync(fresh, target.RepositoryId, isNew: false, ct);
+                var fired = await services.Rules.FireAsync(ct);
+                await transaction.CommitAsync(ct);
+                return fired;
+            });
+            if (queued)
+                services.OwnerWrites.Wake();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
             services.Events.Clear();
-            await using var transaction = await db.Database.BeginTransactionAsync(ct);
-            await services.Writer.UpsertIssueAsync(fresh, target.RepositoryId, isNew: false, ct);
-            services.Events.Clear();
-            await transaction.CommitAsync(ct);
-        });
-        db.ChangeTracker.Clear();
+        }
+        finally
+        {
+            db.ChangeTracker.Clear();
+        }
     }
 
     /// <summary>A failed comment that GitHub may have taken answers so, because it is not sent again for a while.</summary>
@@ -344,10 +396,12 @@ public sealed class IssueActionEndpoints : IEndpoint
     private sealed record Target(long RepositoryId, string FullName, int Number);
 }
 
-/// <summary>What the issue actions need to read an issue from GitHub again and store it.</summary>
-public sealed class ActionServices(IGitHubAppClient gitHub, IssueWriter writer, RuleEvents events)
+/// <summary>What the issue actions need to read an issue from GitHub again, store it and fire its rules.</summary>
+public sealed class ActionServices(IGitHubAppClient gitHub, IssueWriter writer, RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites)
 {
     public IGitHubAppClient GitHub => gitHub;
     public IssueWriter Writer => writer;
     public RuleEvents Events => events;
+    public RuleEngine Rules => rules;
+    public IOwnerWriteSignal OwnerWrites => ownerWrites;
 }

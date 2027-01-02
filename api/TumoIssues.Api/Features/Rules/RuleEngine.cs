@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using TumoIssues.Api.Features.Board;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
+using TumoIssues.Api.Runner;
 
 namespace TumoIssues.Api.Features.Rules;
 
@@ -183,6 +184,7 @@ public sealed class RuleEngine(
             FiredAt = now,
         };
         var writes = new List<(RuleRunStep Step, OwnerWrite Write)>();
+        var notBefore = subject.Acts ? await OwnerWriteRequests.QueueTimeAsync(db, now, ct) : now;
         if (subject.Acts)
         {
             foreach (var (action, position) in rule.Actions.Select((a, i) => (a, i)))
@@ -230,7 +232,7 @@ public sealed class RuleEngine(
                         Origin = OwnerWriteOrigin.Rule,
                         Position = position,
                         CreatedAt = now,
-                        NotBefore = now,
+                        NotBefore = notBefore,
                     };
                     db.OwnerWrites.Add(write);
                     return write;

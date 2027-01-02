@@ -54,12 +54,7 @@ public sealed class OwnerWriteRequests(AppDbContext db, IOwnerWriteSignal signal
             await db.Database.ExecuteSqlAsync($"SELECT pg_advisory_xact_lock({CommentLockNamespace}, {(int)(issueId ^ (issueId >> 32))})", ct);
         }
         var listed = await Visibility.ListedIssues(db).AnyAsync(i => i.Id == issueId, ct);
-        // A write GitHub turned away is back in the queue with a try counted, and the runner holds back the others
-        // as long. A close rule comment that waits for its close counts no try and holds back nothing.
-        var waitUntil = await db.OwnerWrites
-            .Where(w => w.Status == OwnerWriteStatus.Queued && w.Origin != OwnerWriteOrigin.Bulk && w.Attempts > 0)
-            .MaxAsync(w => (DateTimeOffset?)w.NotBefore, ct);
-        var notBefore = waitUntil > now ? waitUntil.Value : now;
+        var notBefore = await QueueTimeAsync(db, now, ct);
         foreach (var (kind, value) in writes)
         {
             if (kind == OwnerWriteKind.Comment && await RepeatedCommentAsync(origin, issueId, value, now, ct) is { } repeated)
@@ -85,6 +80,20 @@ public sealed class OwnerWriteRequests(AppDbContext db, IOwnerWriteSignal signal
         }
         await transaction.CommitAsync(ct);
         return queued;
+    }
+
+    /// <summary>
+    /// When a new rule, agent or panel write may go out: now, or once a queued write GitHub asked to wait may go. Such
+    /// a write is back in the queue with a try counted, and the runner holds back the others as long. A close rule
+    /// comment that waits for its close counts no try and holds back nothing.
+    /// </summary>
+    public static async Task<DateTimeOffset> QueueTimeAsync(AppDbContext db, DateTimeOffset now, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var waitUntil = await db.OwnerWrites
+            .Where(w => w.Status == OwnerWriteStatus.Queued && w.Origin != OwnerWriteOrigin.Bulk && w.Attempts > 0)
+            .MaxAsync(w => (DateTimeOffset?)w.NotBefore, ct);
+        return waitUntil > now ? waitUntil.Value : now;
     }
 
     private async Task<long?> RepeatedCommentAsync(OwnerWriteOrigin origin, long issueId, string? body, DateTimeOffset now, CancellationToken ct)

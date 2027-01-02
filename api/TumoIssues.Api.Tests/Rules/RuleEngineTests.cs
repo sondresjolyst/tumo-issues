@@ -269,6 +269,27 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
     }
 
     [Fact]
+    public async Task Rule_write_waits_behind_a_write_github_asked_to_wait()
+    {
+        var waitUntil = DateTimeOffset.UtcNow.AddHours(1);
+        await QueryAsync(db =>
+        {
+            db.OwnerWrites.Add(new OwnerWrite
+            {
+                Kind = OwnerWriteKind.AddLabel, IssueId = 1, Value = "x", Status = OwnerWriteStatus.Queued, Origin = OwnerWriteOrigin.Agent,
+                Attempts = 1, CreatedAt = DateTimeOffset.UtcNow, NotBefore = waitUntil,
+            });
+            return db.SaveChangesAsync(Ct);
+        });
+        await AddRuleAsync(RuleTrigger.IssueOpened, null, null, AddLabel("customer"));
+
+        await IssueEventAsync("opened");
+
+        var write = await QueryAsync(db => db.OwnerWrites.SingleAsync(w => w.Origin == OwnerWriteOrigin.Rule, Ct));
+        Assert.Equal(waitUntil, write.NotBefore, TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
     public async Task Webhook_and_catch_up_for_the_same_issue_run_a_rule_once()
     {
         await AddRuleAsync(RuleTrigger.IssueOpened, null, null, MarkTriaged);
