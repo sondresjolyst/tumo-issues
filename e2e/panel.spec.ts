@@ -43,9 +43,7 @@ test('comment, close, reopen and labels go to GitHub as the owner', async ({ pag
     ]);
 });
 
-test('with the GitHub tokens gone the panel asks to sign in again', async ({ page, guard }) => {
-    // The API answers the refused comment with 409 and the code githubSignInNeeded, which the browser logs.
-    guard.allow(/status of 409 .*\/api\/issues\/9201\/comments/);
+test('with the GitHub tokens gone a comment waits for the next sign-in and then goes out once', async ({ page }) => {
     const db = new pg.Client({ connectionString: process.env.E2E_DATABASE_URL });
     await db.connect();
     try {
@@ -61,25 +59,28 @@ test('with the GitHub tokens gone the panel asks to sign in again', async ({ pag
     const reply = panel.getByRole('textbox', { name: 'Reply on GitHub' });
     await reply.fill('A fix is ready to try.');
     await panel.getByRole('button', { name: 'Comment', exact: true }).click();
+    await expect(panel.getByRole('status')).toHaveText('Queued. It goes to GitHub after you sign in again.');
     await expect(panel.getByText('Sign in again to act on GitHub')).toBeVisible();
+    await expect(reply).toHaveValue('');
     await expect(panel.getByRole('button', { name: 'Comment', exact: true })).toBeDisabled();
     await expect(panel.getByRole('button', { name: 'Close issue' })).toBeDisabled();
     await expect(panel.getByRole('button', { name: 'Edit labels' })).toBeDisabled();
     await shoot(page, 'issue-panel-sign-in-again');
     expect((await recordedWrites()).length).toBe(before);
 
-    // Signing in again comes back to the same issue with the draft kept, and the comment goes through.
+    // Signing in again sends the waiting comment by itself, once.
     await panel.getByRole('link', { name: 'Sign in' }).click();
     await expect(page).toHaveURL(/\/login\?returnTo=/);
     await signIn(page, 'owner', page.url());
-    const back = page.getByRole('region', { name: 'Issue beta #1' });
-    await expect(back.getByRole('textbox', { name: 'Reply on GitHub' })).toHaveValue('A fix is ready to try.');
-    await back.getByRole('button', { name: 'Comment', exact: true }).click();
-    await expect(back.getByRole('list', { name: 'Comments' })).toContainText('A fix is ready to try.');
-    const writes = (await recordedWrites()).slice(before);
-    expect(writes).toEqual([
-        { method: 'POST', path: '/repos/owner/beta/issues/1/comments', body: { body: 'A fix is ready to try.' }, login: 'owner' },
-    ]);
+    await expect
+        .poll(async () => (await recordedWrites()).slice(before), { timeout: 10_000 })
+        .toEqual([{ method: 'POST', path: '/repos/owner/beta/issues/1/comments', body: { body: 'A fix is ready to try.' }, login: 'owner' }]);
+    await expect(async () => {
+        await page.reload();
+        await expect(page.getByRole('region', { name: 'Issue beta #1' }).getByRole('list', { name: 'Comments' })).toContainText('A fix is ready to try.', {
+            timeout: 1000,
+        });
+    }).toPass({ timeout: 10_000 });
 });
 
 test('on a wide window the panel fills the viewport height beside a short issue', async ({ page }) => {
