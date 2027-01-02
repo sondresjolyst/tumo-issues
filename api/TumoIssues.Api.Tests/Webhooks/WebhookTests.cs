@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using TumoIssues.Api.Features.Board;
 using TumoIssues.Api.Features.Rules;
+using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Models;
 using TumoIssues.Api.Sync;
 using TumoIssues.Api.Tests.Fakes;
@@ -573,6 +574,113 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
     }
 
     [Fact]
+    public async Task Pull_request_write_keeps_links_that_newer_rules_built()
+    {
+        await PostPullRequestAsync("opened", "Fixes #1", "2026-12-20T09:30:00Z");
+        // As a newer release stored them during a deploy.
+        await QueryAsync(db => db.Issues.ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksVersion, PullRequestLinks.RulesVersion + 1), Ct));
+
+        await PostPullRequestAsync("edited", "Fixes #2", "2026-12-20T10:00:00Z");
+
+        Assert.Equal("1", await LinkedIssueNumbersAsync());
+        Assert.Equal(PullRequestLinks.RulesVersion + 1, await LinksVersionAsync());
+    }
+
+    [Fact]
+    public async Task Pull_request_write_waits_for_a_newer_rebuild_and_keeps_its_stamp()
+    {
+        await PostPullRequestAsync("opened", "Fixes #1", "2026-12-20T09:30:00Z");
+        await QueryAsync(db => db.Issues.ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksVersion, PullRequestLinks.RulesVersion - 1), Ct));
+        await using var newer = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(factory.ConnectionString).Options);
+
+        // A newer release's start rebuild, holding the pull request it just stamped.
+        var held = await newer.Database.BeginTransactionAsync(Ct);
+        await newer.Issues.Where(i => i.Number == 43).ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksVersion, PullRequestLinks.RulesVersion + 1), Ct);
+
+        var edit = PostPullRequestAsync("edited", "Fixes #2", "2026-12-20T10:00:00Z");
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (await QueryAsync(db => db.Database
+                       .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                       .SingleAsync(Ct)) != 1)
+            {
+                Assert.False(edit.IsCompleted, "The webhook finished while a newer release held the pull request.");
+                Assert.True(DateTime.UtcNow < deadline, "The webhook never waited on the pull request.");
+                await Task.Delay(20, Ct);
+            }
+        }
+        finally
+        {
+            await held.CommitAsync(CancellationToken.None);
+            await held.DisposeAsync();
+            (await edit.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None)).Dispose();
+        }
+
+        Assert.Equal(PullRequestLinks.RulesVersion + 1, await LinksVersionAsync());
+        Assert.Equal("1", await LinkedIssueNumbersAsync());
+    }
+
+    [Fact]
+    public async Task Stored_pull_request_written_outside_a_transaction_is_refused()
+    {
+        await PostPullRequestAsync("opened", "Fixes #1", "2026-12-20T09:30:00Z");
+        await using var scope = factory.Services.CreateAsyncScope();
+        var writer = scope.ServiceProvider.GetRequiredService<IssueWriter>();
+        var pull = await scope.ServiceProvider.GetRequiredService<AppDbContext>().Issues.AsNoTracking().SingleAsync(i => i.Number == 43, Ct);
+        var edited = new GhIssue(pull.Id, 43, pull.Title, "Fixes #2", "open", null, new GhUser(CustomerId, "customer", "User"), [],
+            new GhPullRequestRef(null), pull.CreatedAt, pull.UpdatedAt.AddMinutes(5), null, pull.HtmlUrl);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => writer.UpsertIssueAsync(edited, RepositoryId, isNew: false, Ct));
+
+        Assert.Equal("1", await LinkedIssueNumbersAsync());
+    }
+
+    [Fact]
+    public async Task Removing_a_pull_request_takes_its_row_before_its_links()
+    {
+        await PostPullRequestAsync("opened", "Fixes #1", "2026-12-20T09:30:00Z");
+        var pullId = await QueryAsync(db => db.Issues.Where(i => i.Number == 43).Select(i => i.Id).SingleAsync(Ct));
+        await using var holder = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(factory.ConnectionString).Options);
+        var held = await holder.Database.BeginTransactionAsync(Ct);
+        await holder.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Issues\" WHERE \"Id\" = {pullId} FOR NO KEY UPDATE", Ct);
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var removing = Task.Run(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(Ct);
+            await scope.ServiceProvider.GetRequiredService<IssueWriter>().RemoveIssueAsync(pullId, Ct);
+            await transaction.CommitAsync(Ct);
+        }, Ct);
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (await QueryAsync(q => q.Database
+                       .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                       .SingleAsync(Ct)) != 1)
+            {
+                Assert.False(removing.IsCompleted, "The removal finished while another write held the pull request.");
+                Assert.True(DateTime.UtcNow < deadline, "The removal never waited on the pull request.");
+                await Task.Delay(20, Ct);
+            }
+
+            // A pull request write holds the row and then takes its links, which the removal has not touched yet.
+            Assert.Equal(1, await holder.Database
+                .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM (SELECT 1 FROM \"PullRequestLinks\" WHERE \"PullRequestNumber\" = 43 FOR UPDATE NOWAIT) l")
+                .SingleAsync(Ct));
+        }
+        finally
+        {
+            await held.RollbackAsync(CancellationToken.None);
+            await held.DisposeAsync();
+            await removing.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+        }
+
+        Assert.Equal("", await LinkedIssueNumbersAsync());
+    }
+
+    [Fact]
     public async Task Start_builds_links_for_pull_requests_stored_with_older_rules()
     {
         await PostPullRequestAsync("opened", "Fixes #1", "2026-12-20T09:30:00Z");
@@ -637,4 +745,7 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.Equal(HttpStatusCode.NoContent, other.StatusCode);
         Assert.Equal(0, await QueryAsync(db => db.Issues.CountAsync(Ct)));
     }
+
+    private Task<int> LinksVersionAsync() =>
+        QueryAsync(db => db.Issues.Where(i => i.Number == 43).Select(i => i.LinksVersion).SingleAsync(Ct));
 }

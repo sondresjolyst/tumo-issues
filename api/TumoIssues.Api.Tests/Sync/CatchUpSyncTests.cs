@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
@@ -107,6 +108,53 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
         Assert.Equal(T0, await FirstSyncedAtAsync(RepoA));
         var listing = factory.GitHub.Requests.First(r => r.Path == $"/repos/{RepoA.FullName}/issues");
         Assert.DoesNotContain("since=", listing.Query, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sync_rebuilds_links_an_older_release_stamped_after_the_start()
+    {
+        var pull = Issue(RepoA, 3, OwnerUser, T0.AddDays(-1), pullRequest: true);
+        Serve(RepoA, [pull]);
+        await RunAtAsync(T0);
+        Serve(RepoA, []);
+        // As an older release stored the pull request during a deploy, with links its rules did not find.
+        await QueryAsync(db => db.Issues.Where(i => i.Id == pull.Id).ExecuteUpdateAsync(s => s
+            .SetProperty(i => i.Body, "Fixes #1")
+            .SetProperty(i => i.LinksVersion, PullRequestLinks.RulesVersion - 1), Ct));
+
+        await RunAtAsync(T0.AddMinutes(10));
+
+        Assert.Equal([1], await QueryAsync(db => db.PullRequestLinks.Where(l => l.PullRequestNumber == 3).Select(l => l.IssueNumber).ToListAsync(Ct)));
+        Assert.Equal(PullRequestLinks.RulesVersion, await QueryAsync(db => db.Issues.Where(i => i.Id == pull.Id).Select(i => i.LinksVersion).SingleAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task Failed_link_rebuild_keeps_the_older_stamp_for_the_next_run()
+    {
+        var pull = Issue(RepoA, 3, OwnerUser, T0.AddDays(-1), pullRequest: true);
+        Serve(RepoA, [pull]);
+        await RunAtAsync(T0);
+        Serve(RepoA, [Issue(RepoA, 4, Customer, T0.AddMinutes(2))]);
+        var fails = new LinkWriteFails();
+        await using (var failing = factory.WithWebHostBuilder(b => b.ConfigureServices(s =>
+            s.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(fails)))))
+        {
+            var sync = failing.Services.GetRequiredService<CatchUpSync>();
+            await QueryAsync(db => db.Issues.Where(i => i.Id == pull.Id).ExecuteUpdateAsync(s => s
+                .SetProperty(i => i.Body, "Fixes #1")
+                .SetProperty(i => i.LinksVersion, PullRequestLinks.RulesVersion - 1), Ct));
+            fails.Armed = true;
+            factory.Clock.Now = T0.AddMinutes(5);
+            await sync.RunAsync(Ct);
+        }
+
+        Assert.Equal(PullRequestLinks.RulesVersion - 1, await QueryAsync(db => db.Issues.Where(i => i.Id == pull.Id).Select(i => i.LinksVersion).SingleAsync(Ct)));
+        Assert.Equal(1, await QueryAsync(db => db.Issues.CountAsync(i => i.Number == 4, Ct)));
+
+        Serve(RepoA, []);
+        await RunAtAsync(T0.AddMinutes(10));
+
+        Assert.Equal([1], await QueryAsync(db => db.PullRequestLinks.Where(l => l.PullRequestNumber == 3).Select(l => l.IssueNumber).ToListAsync(Ct)));
     }
 
     private Task<DateTimeOffset?> FirstSyncedAtAsync(GhRepository repo) =>
@@ -549,6 +597,17 @@ public sealed class CatchUpSyncTests(ApiFactory factory) : IClassFixture<ApiFact
             await Task.Delay(50, Ct);
         }
         Assert.Equal(T0, await LastSyncedAtAsync(RepoA));
+    }
+
+    private sealed class LinkWriteFails : SaveChangesInterceptor
+    {
+        public bool Armed { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
+            Armed && eventData.Context!.ChangeTracker.Entries<PullRequestLink>().Any()
+                ? throw new InvalidOperationException("The write failed.")
+                : ValueTask.FromResult(result);
     }
 
     /// <summary>Fails every save that writes an issue of one repository, as a broken row or a lost connection would.</summary>

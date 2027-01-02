@@ -91,7 +91,7 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
             };
             Apply(stored, issue, actor);
             if (stored.IsPullRequest)
-                await ApplyPullRequestAsync(stored, wasOpen: true, wasMerged: false, ct);
+                await ApplyPullRequestAsync(stored, null, wasOpen: true, wasMerged: false, ct);
             if (!stored.IsPullRequest && stored.State == IssueState.Open)
                 db.PlanItems.Add(await NewPlanItemAsync(stored.Id, ct));
             db.Issues.Add(stored);
@@ -118,9 +118,10 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
             var wasOpen = stored.State == IssueState.Open;
             var wasMerged = stored.MergedAt is not null;
             var labelsBefore = stored.Labels.Select(l => l.Name).ToList();
+            var previous = new StoredBody(stored.Body, stored.UpdatedAt);
             Apply(stored, issue, actor);
             if (stored.IsPullRequest)
-                await ApplyPullRequestAsync(stored, wasOpen, wasMerged, ct);
+                await ApplyPullRequestAsync(stored, previous, wasOpen, wasMerged, ct);
             else
                 ReportAddedLabels(stored, labelsBefore);
             if (!stored.IsPullRequest && wasOpen != (stored.State == IssueState.Open))
@@ -131,37 +132,66 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
     }
 
     /// <summary>
-    /// Makes the stored links of a pull request equal to what its body closes now. Reports the linked issues when the
-    /// links changed or the pull request closed, and the merge when it merged.
+    /// Makes the stored links of a pull request equal to what its body closes now, and records the body they were
+    /// built from. Reports the linked issues when the links changed or the pull request closed, and the merge when it
+    /// merged. <paramref name="previous"/> is the stored body before this update, or null for a new pull request.
+    /// <para>
+    /// During a deploy, links that a newer release built are kept, because these rules would read the body the older
+    /// way. They still hold when the body did not change. When it did, this release reports nothing, so no rule acts
+    /// on links the new body may no longer name, and the newer release's catch-up sync builds them and reports the
+    /// events. When this release writes such a pull request before its catch-up sync does, it reports them here.
+    /// </para>
     /// </summary>
-    private async Task ApplyPullRequestAsync(Issue pull, bool wasOpen, bool wasMerged, CancellationToken ct)
+    private async Task ApplyPullRequestAsync(Issue pull, StoredBody? previous, bool wasOpen, bool wasMerged, CancellationToken ct)
     {
         var fullName = await db.Repositories.Where(r => r.Id == pull.RepositoryId).Select(r => r.FullName).SingleAsync(ct);
+        var current = true;
+        DateTimeOffset? heldBackSince = null;
+        if (previous is not null)
+        {
+            // The lock only holds back a rebuild at the same moment until the caller commits.
+            if (db.Database.CurrentTransaction is null)
+                throw new InvalidOperationException("A stored pull request is written inside a transaction.");
+            var stamp = await db.Database
+                .SqlQuery<LinksStamp>($"SELECT \"LinksVersion\", \"LinksBuiltAt\" FROM \"Issues\" WHERE \"Id\" = {pull.Id} FOR NO KEY UPDATE")
+                .SingleAsync(ct);
+            current = stamp.LinksVersion <= PullRequestLinks.RulesVersion;
+            if (current && stamp.LinksBuiltAt is { } built && built != previous.UpdatedAt)
+                heldBackSince = built;
+            if (!current)
+            {
+                var stillHold = previous.Body == pull.Body && (stamp.LinksBuiltAt is null || stamp.LinksBuiltAt == previous.UpdatedAt);
+                if (!stillHold)
+                    return;
+                pull.LinksBuiltAt = pull.UpdatedAt;
+            }
+        }
         var stored = await db.PullRequestLinks
             .Where(l => l.RepositoryId == pull.RepositoryId && l.PullRequestNumber == pull.Number)
             .ToListAsync(ct);
         var before = stored.Select(l => l.IssueNumber).ToHashSet();
-        var linked = PullRequestLinks.Replace(db, stored, pull.RepositoryId, fullName, pull.Number, pull.Body);
-        pull.LinksVersion = PullRequestLinks.RulesVersion;
+        IReadOnlySet<int> linked = before;
+        if (current)
+        {
+            linked = PullRequestLinks.Replace(db, stored, pull.RepositoryId, fullName, pull.Number, pull.Body);
+            pull.LinksVersion = PullRequestLinks.RulesVersion;
+            pull.LinksBuiltAt = pull.UpdatedAt;
+        }
 
-        if (!before.SetEquals(linked) || (wasOpen && pull.State == IssueState.Closed))
+        if (heldBackSince is not null || !before.SetEquals(linked) || (wasOpen && pull.State == IssueState.Closed))
             events.LinksChanged(pull.RepositoryId, before.Union(linked).Order());
 
-        if (wasMerged || pull.MergedAt is null)
-            return;
-        var key = $"pr-merged:{pull.RepositoryId}:{pull.Number}";
-        if (linked.Count == 0)
-        {
-            // The run is logged on the pull request itself, with nothing to act on.
-            events.Add(new RuleEvent(RuleTrigger.PullRequestMerged, key, pull.Id, null, null, pull.Id));
-            return;
-        }
-        foreach (var number in linked.Order())
-        {
-            // An issue the app has not stored yet, such as in a repository waiting for its first sync, is skipped.
-            if (await FindIssueIdAsync(pull.RepositoryId, number, ct) is { } issueId)
-                events.Add(new RuleEvent(RuleTrigger.PullRequestMerged, $"{key}:{number}", issueId, null, null, pull.Id));
-        }
+        // A merge stored by an older release after the links it trusted was never reported.
+        if (pull.MergedAt is { } mergedAt && (!wasMerged || heldBackSince < mergedAt))
+            await PullRequestLinks.ReportMergedAsync(db, events, pull.RepositoryId, pull.Number, pull.Id, linked, ct);
+    }
+
+    private sealed record StoredBody(string Body, DateTimeOffset UpdatedAt);
+
+    private sealed class LinksStamp
+    {
+        public int LinksVersion { get; set; }
+        public DateTimeOffset? LinksBuiltAt { get; set; }
     }
 
     private void ReportOpened(long issueId) =>
@@ -280,6 +310,8 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
     /// </summary>
     public async Task RemoveIssueAsync(long issueId, CancellationToken ct)
     {
+        // The row before its links, in the order a pull request write and a rebuild take them, so the two never deadlock.
+        await db.Database.ExecuteSqlAsync($"SELECT 1 FROM \"Issues\" WHERE \"Id\" = {issueId} FOR UPDATE", ct);
         var pull = await db.Issues.Where(i => i.Id == issueId && i.IsPullRequest)
             .Select(i => new { i.RepositoryId, i.Number })
             .SingleOrDefaultAsync(ct);

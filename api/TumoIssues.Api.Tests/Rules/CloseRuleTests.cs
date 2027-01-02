@@ -41,6 +41,7 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
                 "TRUNCATE \"Repositories\", \"Issues\", \"Comments\", \"InboxEntries\", \"PlanItems\", \"SyncStates\", \"WebhookDeliveries\", "
                 + "\"RuleRuns\", \"OwnerWrites\", \"BulkRuns\", \"PullRequestLinks\" CASCADE",
                 Ct);
+            await db.Rules.Where(r => !r.IsBuiltIn).ExecuteDeleteAsync(Ct);
             return await db.Rules.Where(r => r.Id == Rule.CloseRuleId).ExecuteUpdateAsync(s => s.SetProperty(r => r.Enabled, true), Ct);
         });
         if (!await QueryAsync(db => db.UserTokens.AnyAsync(t => t.LoginProvider == "GitHub", Ct)))
@@ -206,6 +207,237 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
         factory.GitHub.Map(HttpMethod.Get, "/repos/owner/garge-app/issues/10", _ => FakeGitHub.Json(new { message = "Not Found" }, HttpStatusCode.NotFound));
 
         await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+    }
+
+    /// <summary>Stamps pull request 43 as a newer release that reads closing references another way would.</summary>
+    private Task<int> StampedByNewerRulesAsync() => QueryAsync(db => db.Issues.Where(i => i.Number == 43)
+        .ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksVersion, PullRequestLinks.RulesVersion + 1), Ct));
+
+    private Task<List<int>> LinkedIssuesOf43Async() =>
+        QueryAsync(db => db.PullRequestLinks.Where(l => l.PullRequestNumber == 43).OrderBy(l => l.IssueNumber).Select(l => l.IssueNumber).ToListAsync(Ct));
+
+    [Fact]
+    public async Task Older_release_closes_nothing_by_links_newer_rules_built_from_an_earlier_body()
+    {
+        await IssueAsync();
+        await PullAsync(43, "Fixes #1", PullState.Open, 9);
+        await StampedByNewerRulesAsync();
+
+        // The body no longer names issue 1, and the merge comes after.
+        await PullAsync(43, "Part of the release work", PullState.Open, 10, action: "edited");
+        await PullAsync(43, "Part of the release work", PullState.Merged, 11);
+
+        Assert.Empty(await WritesAsync());
+        Assert.Empty(await RunsAsync());
+        Assert.Equal(IssueState.Open, await QueryAsync(db => db.Issues.Where(i => i.Id == IssueId).Select(i => i.State).SingleAsync(Ct)));
+        // The newer release's catch-up sees links built from an earlier body than the stored one.
+        var pull = await QueryAsync(db => db.Issues.AsNoTracking().SingleAsync(i => i.Number == 43, Ct));
+        Assert.Equal((new DateTimeOffset(2026, 12, 20, 9, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 20, 11, 0, 0, TimeSpan.Zero)),
+            (pull.LinksBuiltAt, pull.UpdatedAt));
+    }
+
+    [Fact]
+    public async Task Older_release_still_closes_by_newer_links_when_the_body_did_not_change()
+    {
+        await IssueAsync();
+        await PullAsync(43, "Fixes #1", PullState.Open, 9);
+        await StampedByNewerRulesAsync();
+
+        await PullAsync(43, "Fixes #1", PullState.Merged, 11);
+
+        Assert.Equal([OwnerWriteKind.Close, OwnerWriteKind.Comment], (await WritesAsync()).Select(w => w.Kind));
+        var pull = await QueryAsync(db => db.Issues.AsNoTracking().SingleAsync(i => i.Number == 43, Ct));
+        // The links still match the stored body, so the next update can trust them too.
+        Assert.Equal((PullRequestLinks.RulesVersion + 1, (DateTimeOffset?)pull.UpdatedAt), (pull.LinksVersion, pull.LinksBuiltAt));
+    }
+
+    [Fact]
+    public async Task Catch_up_builds_links_an_older_release_left_and_runs_the_merge_it_held_back()
+    {
+        var start = new DateTimeOffset(2026, 12, 20, 8, 0, 0, TimeSpan.Zero);
+        factory.GitHub.Repos.Add(GargeApp);
+        factory.GitHub.Issues[GargeApp.FullName] = [];
+        factory.GitHub.InstallationTokenExpiresAt = start.AddDays(2);
+        factory.Clock.Now = start;
+        await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+        await IssueAsync();
+        await PullAsync(43, "Part of the release work", PullState.Open, 9);
+        var rule = await QueryAsync(async db =>
+        {
+            var added = new Rule
+            {
+                Name = "Merged gets shipped", Enabled = true, Trigger = RuleTrigger.PullRequestMerged,
+                Actions = [new RuleAction { Kind = RuleActionKind.AddLabel, Label = "shipped" }],
+            };
+            db.Rules.Add(added);
+            await db.SaveChangesAsync(Ct);
+            return added;
+        });
+        // As an older release stored the edit that names issue 1 and the merge, next to links from the first body.
+        var mergedAt = new DateTimeOffset(2026, 12, 20, 11, 0, 0, TimeSpan.Zero);
+        await QueryAsync(db => db.Issues.Where(i => i.Number == 43).ExecuteUpdateAsync(s => s
+            .SetProperty(i => i.Body, "Fixes #1")
+            .SetProperty(i => i.State, IssueState.Closed)
+            .SetProperty(i => i.MergedAt, mergedAt)
+            .SetProperty(i => i.ClosedAt, mergedAt)
+            .SetProperty(i => i.UpdatedAt, mergedAt), Ct));
+        Assert.Empty(await LinkedIssuesOf43Async());
+
+        factory.Clock.Now = start.AddHours(4);
+        await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+
+        Assert.Equal([1], await LinkedIssuesOf43Async());
+        Assert.Equal(mergedAt, await QueryAsync(db => db.Issues.Where(i => i.Number == 43).Select(i => i.LinksBuiltAt).SingleAsync(Ct)));
+        var writes = await WritesAsync();
+        Assert.Equal([(OwnerWriteKind.AddLabel, IssueId), (OwnerWriteKind.Close, IssueId), (OwnerWriteKind.Comment, IssueId)],
+            writes.Select(w => (w.Kind, w.IssueId)).OrderBy(w => w.Kind));
+        Assert.Contains(await RunsAsync(), r => r.RuleId == rule.Id && r.EventKey == $"pr-merged:{RepoA}:43:1");
+
+        // The next run finds nothing left to build and runs nothing again.
+        factory.Clock.Now = start.AddHours(5);
+        await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+        Assert.Equal(writes.Count, (await WritesAsync()).Count);
+    }
+
+    private Task<Rule> AddMergedRuleAsync() => QueryAsync(async db =>
+    {
+        var rule = new Rule
+        {
+            Name = "Merged gets shipped", Enabled = true, Trigger = RuleTrigger.PullRequestMerged,
+            Actions = [new RuleAction { Kind = RuleActionKind.AddLabel, Label = "shipped" }],
+        };
+        db.Rules.Add(rule);
+        await db.SaveChangesAsync(Ct);
+        return rule;
+    });
+
+    [Fact]
+    public async Task Newer_release_runs_the_held_back_merge_when_a_webhook_comes_before_its_catch_up()
+    {
+        await IssueAsync();
+        var rule = await AddMergedRuleAsync();
+        await PullAsync(43, "Fixes #1", PullState.Open, 9);
+        // As an older release stored a reworded body and the merge without their events, next to links from the first body.
+        var mergedAt = new DateTimeOffset(2026, 12, 20, 11, 0, 0, TimeSpan.Zero);
+        await QueryAsync(db => db.Issues.Where(i => i.Number == 43).ExecuteUpdateAsync(s => s
+            .SetProperty(i => i.Body, "Fixes #1 for the release")
+            .SetProperty(i => i.State, IssueState.Closed)
+            .SetProperty(i => i.MergedAt, mergedAt)
+            .SetProperty(i => i.ClosedAt, mergedAt)
+            .SetProperty(i => i.UpdatedAt, mergedAt), Ct));
+
+        await PullAsync(43, "Fixes #1 for the release, with notes", PullState.Merged, 12, action: "edited");
+
+        Assert.Equal([1], await LinkedIssuesOf43Async());
+        Assert.Equal([OwnerWriteKind.AddLabel, OwnerWriteKind.Close, OwnerWriteKind.Comment], (await WritesAsync()).Select(w => w.Kind).Order());
+        Assert.Contains(await RunsAsync(), r => r.RuleId == rule.Id && r.EventKey == $"pr-merged:{RepoA}:43:1");
+    }
+
+    [Fact]
+    public async Task Newer_release_runs_no_merge_again_for_an_older_release_edit_after_the_merge()
+    {
+        await IssueAsync();
+        await AddMergedRuleAsync();
+        await PullAsync(43, "Fixes #1", PullState.Open, 9);
+        await PullAsync(43, "Fixes #1", PullState.Merged, 10);
+        await PullAsync(43, "Fixes #1, see the notes", PullState.Merged, 11, action: "edited");
+        // Long after, with the runs pruned and the issue closed, an older release stores another edit.
+        await QueryAsync(async db =>
+        {
+            await db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct);
+            await db.Issues.Where(i => i.Id == IssueId).ExecuteUpdateAsync(s => s.SetProperty(i => i.State, IssueState.Closed), Ct);
+            return await db.Issues.Where(i => i.Number == 43).ExecuteUpdateAsync(s => s
+                .SetProperty(i => i.Body, "Fixes #1, see the release notes")
+                .SetProperty(i => i.MergedAt, new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero))
+                .SetProperty(i => i.UpdatedAt, new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero)), Ct);
+        });
+
+        await PostAsync("pull_request-opened.json", p =>
+        {
+            p["action"] = "edited";
+            p["number"] = 43;
+            var pull = p["pull_request"]!;
+            pull["id"] = 2900000043;
+            pull["number"] = 43;
+            pull["body"] = "Fixes #1, see the release notes and the docs";
+            pull["updated_at"] = new DateTimeOffset(2026, 12, 20, 13, 0, 0, TimeSpan.Zero).ToString("O");
+            pull["state"] = "closed";
+            pull["closed_at"] = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero).ToString("O");
+            pull["merged_at"] = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero).ToString("O");
+        });
+
+        Assert.Empty(await RunsAsync());
+        Assert.Empty(await WritesAsync());
+    }
+
+    [Fact]
+    public async Task Catch_up_runs_no_merge_again_for_an_edit_after_the_merge()
+    {
+        var start = new DateTimeOffset(2026, 12, 20, 8, 0, 0, TimeSpan.Zero);
+        factory.GitHub.Repos.Add(GargeApp);
+        factory.GitHub.Issues[GargeApp.FullName] = [];
+        factory.GitHub.InstallationTokenExpiresAt = start.AddDays(2);
+        factory.Clock.Now = start;
+        await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+        await IssueAsync();
+        await QueryAsync(db =>
+        {
+            db.Rules.Add(new Rule
+            {
+                Name = "Merged gets shipped", Enabled = true, Trigger = RuleTrigger.PullRequestMerged,
+                Actions = [new RuleAction { Kind = RuleActionKind.AddLabel, Label = "shipped" }],
+            });
+            return db.SaveChangesAsync(Ct);
+        });
+        await PullAsync(43, "Fixes #1", PullState.Open, 9);
+        await PullAsync(43, "Fixes #1", PullState.Merged, 10);
+        await PullAsync(43, "Fixes #1, see the notes", PullState.Merged, 11, action: "edited");
+        // GitHub keeps the merge time of 10:00 on the later edit.
+        await QueryAsync(db => db.Issues.Where(i => i.Number == 43)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.MergedAt, new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero)), Ct));
+        // Long after, with the runs pruned and the issue closed, an older release stores another edit.
+        await QueryAsync(async db =>
+        {
+            await db.Database.ExecuteSqlRawAsync("TRUNCATE \"RuleRuns\", \"OwnerWrites\" CASCADE", Ct);
+            await db.Issues.Where(i => i.Id == IssueId).ExecuteUpdateAsync(s => s.SetProperty(i => i.State, IssueState.Closed), Ct);
+            return await db.Issues.Where(i => i.Number == 43).ExecuteUpdateAsync(s => s
+                .SetProperty(i => i.Body, "Fixes #1, see the release notes")
+                .SetProperty(i => i.UpdatedAt, new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero)), Ct);
+        });
+
+        factory.Clock.Now = start.AddHours(5);
+        await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+
+        Assert.Empty(await RunsAsync());
+        Assert.Empty(await WritesAsync());
+        Assert.Equal([1], await LinkedIssuesOf43Async());
+    }
+
+    [Fact]
+    public async Task Catch_up_closes_by_unchanged_links_when_an_older_release_held_back_the_merge()
+    {
+        var start = new DateTimeOffset(2026, 12, 20, 8, 0, 0, TimeSpan.Zero);
+        factory.GitHub.Repos.Add(GargeApp);
+        factory.GitHub.Issues[GargeApp.FullName] = [];
+        factory.GitHub.InstallationTokenExpiresAt = start.AddDays(2);
+        factory.Clock.Now = start;
+        await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+        await IssueAsync();
+        await PullAsync(43, "Fixes #1", PullState.Open, 9);
+        // An older release stored a reworded body that still closes issue 1, and the merge, without their events.
+        var mergedAt = new DateTimeOffset(2026, 12, 20, 11, 0, 0, TimeSpan.Zero);
+        await QueryAsync(db => db.Issues.Where(i => i.Number == 43).ExecuteUpdateAsync(s => s
+            .SetProperty(i => i.Body, "Fixes #1 for the next release")
+            .SetProperty(i => i.State, IssueState.Closed)
+            .SetProperty(i => i.MergedAt, mergedAt)
+            .SetProperty(i => i.ClosedAt, mergedAt)
+            .SetProperty(i => i.UpdatedAt, mergedAt), Ct));
+
+        factory.Clock.Now = start.AddHours(4);
+        await factory.Services.GetRequiredService<CatchUpSync>().RunAsync(Ct);
+
+        Assert.Equal([1], await LinkedIssuesOf43Async());
+        Assert.Equal([OwnerWriteKind.Close, OwnerWriteKind.Comment], (await WritesAsync()).Select(w => w.Kind));
     }
 
     private Task<List<int>> LinkedPullNumbersAsync() =>

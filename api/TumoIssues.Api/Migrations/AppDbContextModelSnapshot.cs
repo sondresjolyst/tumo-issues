@@ -17,7 +17,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20270101144838_OwnerWriteClaimedAt";
+    public override string LastMigrationId => "20270102133518_LinksBuiltAt";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -650,6 +650,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset?>("LastOwnerReplyAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<DateTimeOffset?>("LinksBuiltAt")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<int>("LinksVersion")
                     .HasColumnType("integer");
 
@@ -702,6 +705,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("RepositoryId", "AuthorId", "CreatedAt");
 
                 b.HasIndex("RepositoryId", "State", "IsPullRequest");
+
+                b.HasIndex(new[] { "Id" }, "IX_Issues_LinksBuiltFromEarlierBody")
+                    .HasFilter("\"IsPullRequest\" AND \"DeletedAt\" IS NULL AND \"LinksBuiltAt\" <> \"UpdatedAt\"");
 
                 b.ToTable("Issues");
             });

@@ -47,6 +47,7 @@ public sealed partial class CatchUpSync(
         var start = time.GetUtcNow();
         RateLimitedUntil = null;
         await PruneAsync(start, ct);
+        await RebuildLinksAsync(ct);
         try
         {
             foreach (var repository in await RefreshRepositoriesAsync(ct) ?? [])
@@ -84,6 +85,28 @@ public sealed partial class CatchUpSync(
         // A bulk run's writes go with it.
         await db.BulkRuns.Where(r => r.CreatedAt < runCutoff).ExecuteDeleteAsync(ct);
         await db.OwnerWrites.Where(w => w.FinishedAt < runCutoff).ExecuteDeleteAsync(ct);
+    }
+
+    /// <summary>
+    /// An older release that still serves during a deploy stamps the pull requests it writes with its older rules
+    /// after this release rebuilt them at start, or stores a new body next to links this release built. Their links
+    /// are built again here, and the events that release left out fire. A failure waits for the next run, so the sync
+    /// still goes on.
+    /// </summary>
+    private async Task RebuildLinksAsync(CancellationToken ct)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var services = scope.ServiceProvider;
+            if (await PullRequestLinks.RebuildAsync(
+                    services.GetRequiredService<AppDbContext>(), ct, events: services.GetRequiredService<RuleEvents>(), rules: services.GetRequiredService<RuleEngine>()))
+                ownerWrites.Wake();
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            LogRebuildFailed(logger, ex.GetType().Name, ex);
+        }
     }
 
     /// <summary>
@@ -273,6 +296,9 @@ public sealed partial class CatchUpSync(
         if (queued)
             ownerWrites.Wake();
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Rebuilding pull request links failed with {ExceptionType}, so the next run tries again.")]
+    private static partial void LogRebuildFailed(ILogger logger, string exceptionType, Exception exception);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "GitHub is unavailable for {What}, so the catch-up sync tries again next run: {Reason}")]
     private static partial void LogUnavailable(ILogger logger, string what, string reason);
