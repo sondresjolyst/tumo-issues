@@ -17,6 +17,9 @@ public enum OwnerWriteOrigin
 
     /// <summary>An AI agent through the MCP tools, on the owner's behalf.</summary>
     Agent,
+
+    /// <summary>The owner in the issue panel. Runs like an agent write.</summary>
+    Panel,
 }
 
 public enum OwnerWriteStatus
@@ -39,7 +42,7 @@ public enum OwnerWriteStatus
 }
 
 /// <summary>
-/// One GitHub write made as the owner in the background, for a rule run, a bulk run or an agent. Writes run one at a time in
+/// One GitHub write made as the owner in the background, for a rule run, a bulk run, an agent or the issue panel. Writes run one at a time in
 /// <see cref="Id"/> order. The issue has no foreign key, so a write outlives a deleted issue and fails with a code.
 /// </summary>
 public sealed class OwnerWrite
