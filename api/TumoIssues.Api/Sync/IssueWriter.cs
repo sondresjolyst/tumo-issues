@@ -91,7 +91,7 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
             };
             Apply(stored, issue, actor);
             if (stored.IsPullRequest)
-                await ApplyPullRequestAsync(stored, wasOpen: true, wasMerged: false, ct);
+                await ApplyPullRequestAsync(stored, isStored: false, wasOpen: true, wasMerged: false, ct);
             if (!stored.IsPullRequest && stored.State == IssueState.Open)
                 db.PlanItems.Add(await NewPlanItemAsync(stored.Id, ct));
             db.Issues.Add(stored);
@@ -120,7 +120,7 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
             var labelsBefore = stored.Labels.Select(l => l.Name).ToList();
             Apply(stored, issue, actor);
             if (stored.IsPullRequest)
-                await ApplyPullRequestAsync(stored, wasOpen, wasMerged, ct);
+                await ApplyPullRequestAsync(stored, isStored: true, wasOpen, wasMerged, ct);
             else
                 ReportAddedLabels(stored, labelsBefore);
             if (!stored.IsPullRequest && wasOpen != (stored.State == IssueState.Open))
@@ -132,17 +132,25 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
 
     /// <summary>
     /// Makes the stored links of a pull request equal to what its body closes now. Reports the linked issues when the
-    /// links changed or the pull request closed, and the merge when it merged.
+    /// links changed or the pull request closed, and the merge when it merged. Links that a newer release built during
+    /// a deploy are kept, because these rules would read the body the older way.
     /// </summary>
-    private async Task ApplyPullRequestAsync(Issue pull, bool wasOpen, bool wasMerged, CancellationToken ct)
+    private async Task ApplyPullRequestAsync(Issue pull, bool isStored, bool wasOpen, bool wasMerged, CancellationToken ct)
     {
         var fullName = await db.Repositories.Where(r => r.Id == pull.RepositoryId).Select(r => r.FullName).SingleAsync(ct);
+        // Stamping first holds the row, so a rebuild at the same moment waits for this write or this one sees its stamp.
+        var current = !isStored || await db.Issues
+            .Where(i => i.Id == pull.Id && i.LinksVersion <= PullRequestLinks.RulesVersion)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksVersion, PullRequestLinks.RulesVersion), ct) == 1;
         var stored = await db.PullRequestLinks
             .Where(l => l.RepositoryId == pull.RepositoryId && l.PullRequestNumber == pull.Number)
             .ToListAsync(ct);
         var before = stored.Select(l => l.IssueNumber).ToHashSet();
-        var linked = PullRequestLinks.Replace(db, stored, pull.RepositoryId, fullName, pull.Number, pull.Body);
-        pull.LinksVersion = PullRequestLinks.RulesVersion;
+        IReadOnlySet<int> linked = before;
+        if (current)
+            linked = PullRequestLinks.Replace(db, stored, pull.RepositoryId, fullName, pull.Number, pull.Body);
+        if (!isStored)
+            pull.LinksVersion = PullRequestLinks.RulesVersion;
 
         if (!before.SetEquals(linked) || (wasOpen && pull.State == IssueState.Closed))
             events.LinksChanged(pull.RepositoryId, before.Union(linked).Order());

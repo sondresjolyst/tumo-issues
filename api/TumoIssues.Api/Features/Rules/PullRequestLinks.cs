@@ -35,7 +35,9 @@ public static class PullRequestLinks
     /// <summary>
     /// Builds the links of each stored pull request whose links were built with older rules than
     /// <see cref="RulesVersion"/>, <paramref name="batchSize"/> at a time, and stamps them with it. With every pull
-    /// request current it reads no body, so it runs on every start.
+    /// request current it reads no body, so it runs on every start and every catch-up sync. A batch is stamped before
+    /// its bodies are read, so a pull request written at the same moment waits, and one that newer rules stamped
+    /// meanwhile is left to them. Each batch runs in the caller's transaction, or in one of its own.
     /// </summary>
     public static async Task RebuildAsync(AppDbContext db, CancellationToken ct, int batchSize = 200)
     {
@@ -45,17 +47,37 @@ public static class PullRequestLinks
         int count;
         do
         {
-            var pulls = await db.Issues
+            var candidates = await db.Issues
                 .Where(i => i.IsPullRequest && i.DeletedAt == null && i.LinksVersion < RulesVersion && i.Id > after)
                 .OrderBy(i => i.Id)
                 .Take(batchSize)
-                .Join(db.Repositories, i => i.RepositoryId, r => r.Id, (i, r) => new { i.Id, i.RepositoryId, r.FullName, i.Number, i.Body })
-                .OrderBy(p => p.Id)
+                .Select(i => i.Id)
                 .ToListAsync(ct);
-            count = pulls.Count;
+            count = candidates.Count;
             if (count == 0)
                 return;
-            var ids = pulls.Select(p => p.Id).ToList();
+            await RebuildBatchAsync(db, candidates, ct);
+            after = candidates[^1];
+        }
+        while (count == batchSize);
+    }
+
+    private static async Task RebuildBatchAsync(AppDbContext db, List<long> candidates, CancellationToken ct)
+    {
+        await using var transaction = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        var ids = await db.Database
+            .SqlQuery<long>($"""
+                UPDATE "Issues" SET "LinksVersion" = {RulesVersion}
+                WHERE "Id" = ANY({candidates}) AND "LinksVersion" < {RulesVersion}
+                RETURNING "Id" AS "Value"
+                """)
+            .ToListAsync(ct);
+        if (ids.Count > 0)
+        {
+            var pulls = await db.Issues
+                .Where(i => ids.Contains(i.Id))
+                .Join(db.Repositories, i => i.RepositoryId, r => r.Id, (i, r) => new { i.Id, i.RepositoryId, r.FullName, i.Number, i.Body })
+                .ToListAsync(ct);
             var stored = (await db.PullRequestLinks
                     .Where(l => db.Issues.Any(i => ids.Contains(i.Id) && i.RepositoryId == l.RepositoryId && i.Number == l.PullRequestNumber))
                     .ToListAsync(ct))
@@ -63,12 +85,9 @@ public static class PullRequestLinks
             foreach (var pull in pulls)
                 Replace(db, stored[(pull.RepositoryId, pull.Number)], pull.RepositoryId, pull.FullName, pull.Number, pull.Body);
             await db.SaveChangesAsync(ct);
-            await db.Issues
-                .Where(i => ids.Contains(i.Id))
-                .ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksVersion, RulesVersion), ct);
             db.ChangeTracker.Clear();
-            after = ids[^1];
         }
-        while (count == batchSize);
+        if (transaction is not null)
+            await transaction.CommitAsync(ct);
     }
 }

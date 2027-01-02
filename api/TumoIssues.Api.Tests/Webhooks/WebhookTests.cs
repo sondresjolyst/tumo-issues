@@ -572,6 +572,57 @@ public sealed class WebhookTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.Equal(PullRequestLinks.RulesVersion, await QueryAsync(db => db.Issues.Where(i => i.Number == 43).Select(i => i.LinksVersion).SingleAsync(Ct)));
     }
 
+    private Task<int> LinksVersionAsync() =>
+        QueryAsync(db => db.Issues.Where(i => i.Number == 43).Select(i => i.LinksVersion).SingleAsync(Ct));
+
+    [Fact]
+    public async Task Pull_request_write_keeps_links_that_newer_rules_built()
+    {
+        await PostPullRequestAsync("opened", "Fixes #1", "2026-12-20T09:30:00Z");
+        // As a newer release stored them during a deploy.
+        await QueryAsync(db => db.Issues.ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksVersion, PullRequestLinks.RulesVersion + 1), Ct));
+
+        await PostPullRequestAsync("edited", "Fixes #2", "2026-12-20T10:00:00Z");
+
+        Assert.Equal("1", await LinkedIssueNumbersAsync());
+        Assert.Equal(PullRequestLinks.RulesVersion + 1, await LinksVersionAsync());
+    }
+
+    [Fact]
+    public async Task Pull_request_write_waits_for_a_newer_rebuild_and_keeps_its_stamp()
+    {
+        await PostPullRequestAsync("opened", "Fixes #1", "2026-12-20T09:30:00Z");
+        await QueryAsync(db => db.Issues.ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksVersion, PullRequestLinks.RulesVersion - 1), Ct));
+        await using var newer = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(factory.ConnectionString).Options);
+
+        // A newer release's start rebuild, holding the pull request it just stamped.
+        var held = await newer.Database.BeginTransactionAsync(Ct);
+        await newer.Issues.Where(i => i.Number == 43).ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksVersion, PullRequestLinks.RulesVersion + 1), Ct);
+
+        var edit = PostPullRequestAsync("edited", "Fixes #2", "2026-12-20T10:00:00Z");
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (await QueryAsync(db => db.Database
+                       .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                       .SingleAsync(Ct)) != 1)
+            {
+                Assert.False(edit.IsCompleted, "The webhook finished while a newer release held the pull request.");
+                Assert.True(DateTime.UtcNow < deadline, "The webhook never waited on the pull request.");
+                await Task.Delay(20, Ct);
+            }
+        }
+        finally
+        {
+            await held.CommitAsync(CancellationToken.None);
+            await held.DisposeAsync();
+            (await edit.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None)).Dispose();
+        }
+
+        Assert.Equal(PullRequestLinks.RulesVersion + 1, await LinksVersionAsync());
+        Assert.Equal("1", await LinkedIssueNumbersAsync());
+    }
+
     [Fact]
     public async Task Start_builds_links_for_pull_requests_stored_with_older_rules()
     {
