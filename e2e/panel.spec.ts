@@ -59,9 +59,12 @@ test('with the GitHub tokens gone a comment waits for the next sign-in and then 
     const reply = panel.getByRole('textbox', { name: 'Reply on GitHub' });
     await reply.fill('A fix is ready to try.');
     await panel.getByRole('button', { name: 'Comment', exact: true }).click();
-    await expect(panel.getByRole('status')).toHaveText('Queued. It goes to GitHub after you sign in again.');
+    const changes = panel.getByRole('list', { name: 'Changes on the way to GitHub' });
+    await expect(changes).toContainText('Comment: A fix is ready to try.');
+    await expect(changes).toContainText('Waiting to go to GitHub.');
     await expect(panel.getByText('Sign in again to act on GitHub')).toBeVisible();
-    await expect(reply).toHaveValue('');
+    // The draft stays until the comment reaches GitHub.
+    await expect(reply).toHaveValue('A fix is ready to try.');
     await expect(panel.getByRole('button', { name: 'Comment', exact: true })).toBeDisabled();
     await expect(panel.getByRole('button', { name: 'Close issue' })).toBeDisabled();
     await expect(panel.getByRole('button', { name: 'Edit labels' })).toBeDisabled();

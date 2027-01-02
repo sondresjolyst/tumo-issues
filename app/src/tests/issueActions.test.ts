@@ -1,8 +1,9 @@
 import api from '@/services/api';
-import { actionOf, changeIssueLabels, postComment, setIssueLabels, setIssueState } from '@/services/issues';
+import { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
+import { actionOf, getPanelWrites, postComment, setIssueLabels, setIssueState } from '@/services/issues';
 import { issue } from './inbox/fixtures';
 
-vi.mock('@/services/api', () => ({ default: { post: vi.fn(), put: vi.fn() } }));
+vi.mock('@/services/api', () => ({ default: { get: vi.fn(), post: vi.fn(), put: vi.fn() } }));
 
 describe('issue actions', () => {
     beforeEach(() => {
@@ -33,8 +34,12 @@ describe('issue actions', () => {
         expect(api.post).toHaveBeenCalledWith('/issues/11/comments', { body: 'On it.' });
         expect(api.post).toHaveBeenCalledWith('/issues/11/state', { state: 'Closed' });
         expect(api.put).toHaveBeenCalledWith('/issues/11/labels', { labels: ['bug'] });
+    });
 
-        await changeIssueLabels(11, ['question'], ['bug']);
-        expect(api.post).toHaveBeenCalledWith('/issues/11/labels/changes', { add: ['question'], remove: ['bug'] });
+    it('an API without the list of changes shows none', async () => {
+        const response = { status: 404, data: '', headers: {}, config: { headers: new AxiosHeaders() }, statusText: '' } as AxiosResponse;
+        vi.mocked(api.get).mockRejectedValue(new AxiosError('Not Found', 'ERR_BAD_REQUEST', undefined, {}, response));
+
+        expect(await getPanelWrites(11)).toEqual([]);
     });
 });
