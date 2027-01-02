@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.0](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.7.4...api-v0.8.0) (2027-01-02)
+
+
+### Features
+
+* **api,app:** read issue panel owner writes and their queued answers ([#86](https://github.com/sondresjolyst/tumo-issues/issues/86)) ([4dcf211](https://github.com/sondresjolyst/tumo-issues/commit/4dcf2116cc8d737e2d773a5ff0ea2755cd673c75)), refs [#78](https://github.com/sondresjolyst/tumo-issues/issues/78)
+
+
+### Bug Fixes
+
+* **api:** keep newer pull request links and rebuild older ones in the catch-up sync ([#84](https://github.com/sondresjolyst/tumo-issues/issues/84)) ([8b00511](https://github.com/sondresjolyst/tumo-issues/commit/8b00511a02e04dbf08304357d76704b84665dfd2)), refs [#79](https://github.com/sondresjolyst/tumo-issues/issues/79)
+
 ## [0.7.4](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.7.3...api-v0.7.4) (2027-01-02)
 
 

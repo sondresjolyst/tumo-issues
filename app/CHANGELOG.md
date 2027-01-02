@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.8.3...app-v0.9.0) (2027-01-02)
+
+
+### Features
+
+* **api,app:** read issue panel owner writes and their queued answers ([#86](https://github.com/sondresjolyst/tumo-issues/issues/86)) ([4dcf211](https://github.com/sondresjolyst/tumo-issues/commit/4dcf2116cc8d737e2d773a5ff0ea2755cd673c75)), refs [#78](https://github.com/sondresjolyst/tumo-issues/issues/78)
+
 ## [0.8.3](https://github.com/sondresjolyst/tumo-issues/compare/app-v0.8.2...app-v0.8.3) (2027-01-01)
 
 
