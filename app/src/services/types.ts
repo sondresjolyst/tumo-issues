@@ -80,6 +80,23 @@ export interface IssueDetail {
     linkedPullRequests: LinkedPullRequest[];
 }
 
+/** A change to GitHub that the API has not sent yet. It goes out later by itself. */
+export interface PendingAction {
+    status: 'queued' | 'waitingForSignIn';
+}
+
+/**
+ * How a comment, state or label change ended. An API that sends the change at once answers with the comment or the
+ * issue. One that sends it through its queue answers with the issue, says the comment was posted already, says it went
+ * out without the issue, or says it still waits.
+ */
+export type IssueAction =
+    | { status: 'done'; issue: IssueDetail }
+    | { status: 'posted'; comment: IssueComment }
+    | { status: 'alreadyPosted'; issue: IssueDetail }
+    | { status: 'sent' }
+    | PendingAction;
+
 export interface LinkedPullRequest {
     number: number;
     title: string;
