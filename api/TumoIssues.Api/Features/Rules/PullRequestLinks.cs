@@ -80,13 +80,16 @@ public static class PullRequestLinks
         int count;
         do
         {
-            var candidates = await db.Issues
-                .Where(i => i.IsPullRequest && i.DeletedAt == null && i.Id > after && i.LinksVersion <= RulesVersion
-                    && (i.LinksVersion < RulesVersion || (report && i.LinksBuiltAt != null && i.LinksBuiltAt != i.UpdatedAt)))
-                .OrderBy(i => i.Id)
-                .Take(batchSize)
-                .Select(i => i.Id)
-                .ToListAsync(ct);
+            // One query per reason, so each reads its own partial index and a run with nothing to build reads no rows.
+            var candidates = await OlderRules(db, after).OrderBy(i => i.Id).Take(batchSize).Select(i => i.Id).ToListAsync(ct);
+            if (report)
+            {
+                candidates = [.. candidates
+                    .Concat(await EarlierBody(db, after).OrderBy(i => i.Id).Take(batchSize).Select(i => i.Id).ToListAsync(ct))
+                    .Distinct()
+                    .Order()
+                    .Take(batchSize)];
+            }
             count = candidates.Count;
             if (count == 0)
                 break;
@@ -96,6 +99,13 @@ public static class PullRequestLinks
         while (count == batchSize);
         return queued;
     }
+
+    private static IQueryable<Issue> OlderRules(AppDbContext db, long after) =>
+        db.Issues.Where(i => i.IsPullRequest && i.DeletedAt == null && i.LinksVersion < RulesVersion && i.Id > after);
+
+    private static IQueryable<Issue> EarlierBody(AppDbContext db, long after) =>
+        db.Issues.Where(i => i.IsPullRequest && i.DeletedAt == null && i.LinksBuiltAt != null && i.LinksBuiltAt != i.UpdatedAt
+            && i.LinksVersion <= RulesVersion && i.Id > after);
 
     private static async Task<bool> RebuildBatchAsync(AppDbContext db, List<long> candidates, RuleEvents? events, RuleEngine? rules, CancellationToken ct)
     {
