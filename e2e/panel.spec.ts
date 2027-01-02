@@ -59,7 +59,7 @@ test('with the GitHub tokens gone a comment waits for the next sign-in and then 
     const reply = panel.getByRole('textbox', { name: 'Reply on GitHub' });
     await reply.fill('A fix is ready to try.');
     await panel.getByRole('button', { name: 'Comment', exact: true }).click();
-    const changes = panel.getByRole('list', { name: 'Changes on the way to GitHub' });
+    const changes = panel.getByRole('list', { name: 'Recent changes to GitHub' });
     await expect(changes).toContainText('Comment: A fix is ready to try.');
     await expect(changes).toContainText('Waiting to go to GitHub.');
     await expect(panel.getByText('Sign in again to act on GitHub')).toBeVisible();

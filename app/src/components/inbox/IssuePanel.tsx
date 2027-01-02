@@ -9,12 +9,13 @@ import { readDraft, readNoteDraft, writeDraft, writeNoteDraft } from '@/lib/draf
 import type { PanelLeave } from '@/lib/panelLeave';
 import { ageAgo } from '@/lib/time';
 import { getColumns } from '@/services/board';
-import { getIssue, getPanelWrites, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
+import { changeIssueLabels, getIssue, getPanelWrites, postComment, savePlan, setIssueState } from '@/services/issues';
 import {
     PRIORITIES,
     type BoardColumn,
     type IssueAction,
     type IssueDetail,
+    type IssueLabel,
     type PanelWrite,
     type Plan,
     type PlanRequest,
@@ -58,8 +59,26 @@ const WAITING_FOR_SIGN_IN = 'Waiting to go to GitHub.';
 const ALREADY_POSTED = 'You posted this comment a moment ago.';
 const MAY_HAVE_POSTED = 'commentMayHavePosted';
 
-/** How often the panel looks again while a change is on the way to GitHub. */
+/** How often the panel looks again while a change is on the way to GitHub, and later how often once it waited a minute. */
 export const WRITES_POLL_MS = 3000;
+export const WRITES_SLOW_POLL_MS = 15000;
+const SLOW_AFTER_MS = 60000;
+
+const NEW_LABEL_COLOR = 'ededed';
+
+const sameLabel = (a: string, b: string | null) => a.trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+
+/** The issue's labels as they will be once its label changes on the way to GitHub have gone out. */
+function labelsToBe(labels: IssueLabel[], writes: PanelWrite[]): IssueLabel[] {
+    let next = labels;
+    for (const w of writes) {
+        if (w.status === 'failed' || (w.kind !== 'AddLabel' && w.kind !== 'RemoveLabel')) continue;
+        const name = w.value ?? '';
+        if (w.kind === 'RemoveLabel') next = next.filter((l) => !sameLabel(l.name, name));
+        else if (!next.some((l) => sameLabel(l.name, name))) next = [...next, { name, color: NEW_LABEL_COLOR }];
+    }
+    return next;
+}
 
 const EXCERPT = 60;
 
@@ -353,11 +372,30 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         void loadWritesNow.current();
     }, [issueId]);
 
+    // While a change is on the way the panel looks again, less often after a minute, and not while the tab is hidden.
     const onTheWay = writes.some((w) => w.status !== 'failed');
     useEffect(() => {
         if (!onTheWay) return;
-        const timer = setInterval(() => void loadWritesNow.current(), WRITES_POLL_MS);
-        return () => clearInterval(timer);
+        const started = Date.now();
+        let timer: ReturnType<typeof setTimeout>;
+        const next = () => {
+            timer = setTimeout(
+                () => {
+                    if (document.visibilityState !== 'hidden') void loadWritesNow.current();
+                    next();
+                },
+                Date.now() - started > SLOW_AFTER_MS ? WRITES_SLOW_POLL_MS : WRITES_POLL_MS,
+            );
+        };
+        next();
+        const onVisible = () => {
+            if (document.visibilityState === 'visible') void loadWritesNow.current();
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            clearTimeout(timer);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
     }, [onTheWay]);
 
     const startAction = () => {
@@ -444,8 +482,8 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
             if (write.kind === 'Comment') answer = await postComment(issueId, write.value ?? '');
             else if (write.kind === 'Close' || write.kind === 'Reopen') answer = await setIssueState(issueId, write.kind === 'Close' ? 'Closed' : 'Open');
             else {
-                const others = detail.labels.map((l) => l.name).filter((n) => n.toLowerCase() !== (write.value ?? '').toLowerCase());
-                answer = await setIssueLabels(issueId, write.kind === 'AddLabel' ? [...others, write.value ?? ''] : others);
+                const name = write.value ?? '';
+                answer = await changeIssueLabels(issueId, write.kind === 'AddLabel' ? [name] : [], write.kind === 'RemoveLabel' ? [name] : []);
             }
             if (answered(answer)) void loadWrites();
         } catch (err) {
@@ -462,10 +500,15 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         replyRef.current?.querySelector<HTMLTextAreaElement>('[data-reply-box]')?.focus();
     };
 
+    /** Sends only the labels the owner turned on or off, against the labels as they will be. */
     const saveLabels = async (labels: string[]) => {
+        const shown = labelsToBe(detail?.labels ?? [], writes).map((l) => l.name);
+        const add = labels.filter((l) => !shown.some((s) => sameLabel(s, l)));
+        const remove = shown.filter((s) => !labels.some((l) => sameLabel(l, s)));
+        if (add.length === 0 && remove.length === 0) return true;
         startAction();
         try {
-            if (answered(await setIssueLabels(issueId, labels))) onChanged?.();
+            if (answered(await changeIssueLabels(issueId, add, remove))) onChanged?.();
             return true;
         } catch (err) {
             failed(err, 'Could not save the labels.');
@@ -575,7 +618,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
 
                     <LabelEditor
                         repoId={detail.repositoryId}
-                        current={detail.labels}
+                        current={labelsToBe(detail.labels, writes)}
                         disabled={githubBlocked}
                         describedBy={blockedBy}
                         onSave={saveLabels}
@@ -644,7 +687,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                             </Alert>
                         )}
                         {writes.length > 0 && (
-                            <ul aria-label="Changes on the way to GitHub" className="flex flex-col gap-2">
+                            <ul aria-label="Recent changes to GitHub" className="flex flex-col gap-2">
                                 {writes.map((w) => (
                                     <li
                                         key={w.id}
