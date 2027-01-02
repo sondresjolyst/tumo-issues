@@ -12,8 +12,8 @@ namespace TumoIssues.Api.Runner;
 /// <summary>
 /// Sends the queued <see cref="OwnerWrite"/> rows to GitHub as the owner, one at a time in <see cref="OwnerWrite.Id"/>
 /// order, because GitHub asks for one user's writes to be made serially. Each row runs in a DI scope of its own.
-/// <see cref="OwnerWriteService"/> runs the loop. Rule and agent writes without a valid owner token wait for the next
-/// sign-in. <see cref="OwnerWriteWaiter"/> hears when a row settles.
+/// <see cref="OwnerWriteService"/> runs the loop. Rule, agent and panel writes without a valid owner token wait for the
+/// next sign-in. <see cref="OwnerWriteWaiter"/> hears when a row settles.
 /// </summary>
 public sealed partial class OwnerWriteRunner(
     IServiceScopeFactory scopes, OwnerWriteWaiter waiter, TimeProvider time, ILogger<OwnerWriteRunner> logger)
@@ -25,10 +25,10 @@ public sealed partial class OwnerWriteRunner(
     /// <summary>The code of a close rule comment that was not posted because the close it goes with failed.</summary>
     public const string CloseFailed = "closeFailed";
 
-    /// <summary>How many times a rule or agent write is tried while GitHub is unavailable before it fails.</summary>
+    /// <summary>How many times a rule, agent or panel write is tried while GitHub is unavailable before it fails.</summary>
     public const int MaxAttempts = 5;
 
-    /// <summary>How long a rule or agent write waits after GitHub was unavailable and named no time.</summary>
+    /// <summary>How long a rule, agent or panel write waits after GitHub was unavailable and named no time.</summary>
     public static readonly TimeSpan RetryWait = TimeSpan.FromMinutes(1);
 
     /// <summary>
@@ -278,8 +278,8 @@ public sealed partial class OwnerWriteRunner(
     }
 
     /// <summary>
-    /// Tells the waiter how the row ended. A row parked for a sign-in also parked the other queued rule and agent
-    /// writes, so the waiting agent writes are told too. Their callers read the row after the wait anyway, so a
+    /// Tells the waiter how the row ended. A row parked for a sign-in also parked the other queued rule, agent and
+    /// panel writes, so the waiting agent and panel writes are told too. Their callers read the row after the wait anyway, so a
     /// failure here is only logged.
     /// </summary>
     private async Task TellWaitersAsync(long id, bool parked)
@@ -289,7 +289,7 @@ public sealed partial class OwnerWriteRunner(
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var rows = await db.OwnerWrites.AsNoTracking()
-                .Where(w => w.Id == id || (parked && w.Origin == OwnerWriteOrigin.Agent && w.Status == OwnerWriteStatus.Waiting))
+                .Where(w => w.Id == id || (parked && (w.Origin == OwnerWriteOrigin.Agent || w.Origin == OwnerWriteOrigin.Panel) && w.Status == OwnerWriteStatus.Waiting))
                 .Select(w => new { w.Id, w.Status })
                 .ToListAsync(CancellationToken.None);
             foreach (var row in rows.Where(r => r.Status is OwnerWriteStatus.Done or OwnerWriteStatus.Unchanged
@@ -554,7 +554,7 @@ public sealed partial class OwnerWriteRunner(
     /// <summary>
     /// Stores GitHub's answer and marks the row done in one transaction, with the rules the stored change fires. A
     /// rule write's own label or comment fires nothing, so rules never act on their own writes, but a change someone
-    /// else made just before still does. A bulk or agent write is the owner's own change, so it fires rules. When the
+    /// else made just before still does. A bulk, agent or panel write is the owner's own change, so it fires rules. When the
     /// store fails, GitHub took the write anyway, so the row is done and the webhook or the sync brings the stored
     /// issue up to date.
     /// </summary>
@@ -572,9 +572,9 @@ public sealed partial class OwnerWriteRunner(
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
                 await answer.Store(writer, ct);
                 // When the answer stored the label or comment, the webhook that echoes it changes nothing stored and
-                // fires no event, so no echo is waited for. A bulk or agent write's own change fires from here.
+                // fires no event, so no echo is waited for. A bulk, agent or panel write's own change fires from here.
                 var storedOwn = write.Origin != OwnerWriteOrigin.Rule || events.RemoveWhere(answer.IsOwn) > 0;
-                // A bulk or agent write is never a rule write's echo, even when a failed rule write made the same change.
+                // A bulk, agent or panel write is never a rule write's echo, even when a failed rule write made the same change.
                 if (write.Origin != OwnerWriteOrigin.Rule)
                     events.MarkAnswered(answer.IsOwn);
                 await rules.FireAsync(ct);
@@ -623,8 +623,8 @@ public sealed partial class OwnerWriteRunner(
     }
 
     /// <summary>
-    /// A rule or agent write without a token waits, and so does every other queued rule or agent write. One GitHub
-    /// cannot take now is tried again later, and the other queued rule and agent writes wait as long, since GitHub's
+    /// A rule, agent or panel write without a token waits, and so does every other queued one of them. One GitHub
+    /// cannot take now is tried again later, and the other queued rule, agent and panel writes wait as long, since GitHub's
     /// limit holds for all.
     /// A bulk write without a token or with GitHub unavailable stops the rest of its own run. Another bulk run keeps
     /// going and gets GitHub's own answer. Other failures fail the row only.
