@@ -13,8 +13,8 @@ using TumoIssues.Api.Models;
 namespace TumoIssues.Api.Migrations;
 
 [DbContext(typeof(AppDbContext))]
-[Migration("20270102122156_LinksBuiltAt")]
-partial class _20270102122156_LinksBuiltAt
+[Migration("20270102133518_LinksBuiltAt")]
+partial class _20270102133518_LinksBuiltAt
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -703,6 +703,9 @@ partial class _20270102122156_LinksBuiltAt
                 b.HasIndex("RepositoryId", "AuthorId", "CreatedAt");
 
                 b.HasIndex("RepositoryId", "State", "IsPullRequest");
+
+                b.HasIndex(new[] { "Id" }, "IX_Issues_LinksBuiltFromEarlierBody")
+                    .HasFilter("\"IsPullRequest\" AND \"DeletedAt\" IS NULL AND \"LinksBuiltAt\" <> \"UpdatedAt\"");
 
                 b.ToTable("Issues");
             });

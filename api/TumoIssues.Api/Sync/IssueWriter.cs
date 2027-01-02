@@ -139,13 +139,14 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
     /// During a deploy, links that a newer release built are kept, because these rules would read the body the older
     /// way. They still hold when the body did not change. When it did, this release reports nothing, so no rule acts
     /// on links the new body may no longer name, and the newer release's catch-up sync builds them and reports the
-    /// events.
+    /// events. When this release writes such a pull request before its catch-up sync does, it reports them here.
     /// </para>
     /// </summary>
     private async Task ApplyPullRequestAsync(Issue pull, StoredBody? previous, bool wasOpen, bool wasMerged, CancellationToken ct)
     {
         var fullName = await db.Repositories.Where(r => r.Id == pull.RepositoryId).Select(r => r.FullName).SingleAsync(ct);
         var current = true;
+        DateTimeOffset? heldBackSince = null;
         if (previous is not null)
         {
             // The lock only holds back a rebuild at the same moment until the caller commits.
@@ -155,6 +156,8 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
                 .SqlQuery<LinksStamp>($"SELECT \"LinksVersion\", \"LinksBuiltAt\" FROM \"Issues\" WHERE \"Id\" = {pull.Id} FOR NO KEY UPDATE")
                 .SingleAsync(ct);
             current = stamp.LinksVersion <= PullRequestLinks.RulesVersion;
+            if (current && stamp.LinksBuiltAt is { } built && built != previous.UpdatedAt)
+                heldBackSince = built;
             if (!current)
             {
                 var stillHold = previous.Body == pull.Body && (stamp.LinksBuiltAt is null || stamp.LinksBuiltAt == previous.UpdatedAt);
@@ -175,10 +178,11 @@ public sealed class IssueWriter(AppDbContext db, BoardRanks ranks, IOptionsMonit
             pull.LinksBuiltAt = pull.UpdatedAt;
         }
 
-        if (!before.SetEquals(linked) || (wasOpen && pull.State == IssueState.Closed))
+        if (heldBackSince is not null || !before.SetEquals(linked) || (wasOpen && pull.State == IssueState.Closed))
             events.LinksChanged(pull.RepositoryId, before.Union(linked).Order());
 
-        if (!wasMerged && pull.MergedAt is not null)
+        // A merge stored by an older release after the links it trusted was never reported.
+        if (pull.MergedAt is { } mergedAt && (!wasMerged || heldBackSince < mergedAt))
             await PullRequestLinks.ReportMergedAsync(db, events, pull.RepositoryId, pull.Number, pull.Id, linked, ct);
     }
 

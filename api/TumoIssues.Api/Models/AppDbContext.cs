@@ -56,6 +56,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options)
             e.HasIndex(i => new { i.RepositoryId, i.AuthorId, i.CreatedAt });
             // Serves the link rebuild on every start, which almost always finds nothing.
             e.HasIndex(i => new { i.LinksVersion, i.Id }).HasFilter("\"IsPullRequest\" AND \"DeletedAt\" IS NULL");
+            e.HasIndex(i => i.Id, "IX_Issues_LinksBuiltFromEarlierBody")
+                .HasFilter("\"IsPullRequest\" AND \"DeletedAt\" IS NULL AND \"LinksBuiltAt\" <> \"UpdatedAt\"");
         });
 
         builder.Entity<Comment>(e =>
