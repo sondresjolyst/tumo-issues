@@ -412,6 +412,44 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
     }
 
     [Fact]
+    public async Task Change_is_not_held_back_by_a_write_that_only_waits_for_its_turn()
+    {
+        var issue = SeedIssue();
+        await SeedAsync(issue);
+        MapComment(9001, "On it.");
+        // As a close rule comment waits for its close, with no try counted.
+        await _seed.SaveAsync(db => db.OwnerWrites.Add(new OwnerWrite
+        {
+            Kind = OwnerWriteKind.Comment, IssueId = 424242, Value = "Closed by the rule", Status = OwnerWriteStatus.Queued, Origin = OwnerWriteOrigin.Rule,
+            CreatedAt = DateTimeOffset.UtcNow, NotBefore = DateTimeOffset.UtcNow.AddHours(1),
+        }));
+
+        var response = await ActAsync(HttpMethod.Post, $"/api/issues/{issue.Id}/comments", new { body = "On it." });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(1, CommentPosts());
+    }
+
+    [Fact]
+    public async Task Label_change_that_already_went_out_does_not_count_for_the_next_one()
+    {
+        var issue = SeedIssue(i => i.Labels = [new IssueLabel { Name = "bug", Color = "d73a4a" }]);
+        await SeedAsync(issue);
+        factory.GitHub.Issues[Repo.FullName] = [GitHubIssue(issue, "open", null, T0, "bug")];
+        // The panel added question earlier, and someone removed it on GitHub since.
+        await _seed.SaveAsync(db => db.OwnerWrites.Add(new OwnerWrite
+        {
+            Kind = OwnerWriteKind.AddLabel, IssueId = issue.Id, Value = "question", Status = OwnerWriteStatus.Done, Origin = OwnerWriteOrigin.Panel,
+            CreatedAt = DateTimeOffset.UtcNow, NotBefore = DateTimeOffset.UtcNow, FinishedAt = DateTimeOffset.UtcNow,
+        }));
+
+        var response = await ActAsync(HttpMethod.Put, $"/api/issues/{issue.Id}/labels", new { labels = BugAndQuestion });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(["bug", "question"], (await ReadAsync<IssueDetailDto>(response)).Labels.Select(l => l.Name));
+    }
+
+    [Fact]
     public async Task Panel_comment_is_no_repeat_of_the_same_agent_comment()
     {
         var issue = SeedIssue();
