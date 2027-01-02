@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.4](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.7.3...api-v0.7.4) (2027-01-02)
+
+
+### Dependencies
+
+* **nuget:** bump SjolystInnovation.AppKit.Hosting to 2.0.3 ([#82](https://github.com/sondresjolyst/tumo-issues/issues/82)) ([97f3aa9](https://github.com/sondresjolyst/tumo-issues/commit/97f3aa9946ec178443bfbc684bdec86f6713e8d3))
+
 ## [0.7.3](https://github.com/sondresjolyst/tumo-issues/compare/api-v0.7.2...api-v0.7.3) (2027-01-01)
 
 
