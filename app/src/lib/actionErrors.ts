@@ -15,6 +15,7 @@ const messages: Record<string, string> = {
     columnGone: 'The column is gone.',
     savedReplyGone: 'The saved reply is gone.',
     interrupted: 'The app restarted while it sent this, so it may have gone through. Check GitHub.',
+    localFailure: 'The app could not send it after several tries.',
     commentMayHavePosted: 'The comment may have posted, so check GitHub. The same text can go again in 10 minutes. An edited comment goes now.',
     ruleOff: 'The rule was switched off before it ran.',
     ruleChanged: 'The rule was changed before it ran.',

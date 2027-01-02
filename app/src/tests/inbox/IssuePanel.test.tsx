@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { IssuePanel } from '@/components/inbox/IssuePanel';
 import { useOutsideClose } from '@/lib/useOutsideClose';
-import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
+import { changeIssueLabels, getIssue, postComment, savePlan, setIssueState } from '@/services/issues';
 import { getRepoLabels } from '@/services/repos';
 import { getColumns } from '@/services/board';
 import { getSavedReplies } from '@/services/savedReplies';
@@ -15,7 +15,7 @@ vi.mock('@/services/issues', () => ({
     savePlan: vi.fn(),
     postComment: vi.fn(),
     setIssueState: vi.fn(),
-    setIssueLabels: vi.fn(),
+    changeIssueLabels: vi.fn(),
 }));
 vi.mock('@/services/repos', () => ({ getRepos: vi.fn(), getRepoLabels: vi.fn() }));
 vi.mock('@/services/board', () => ({ getColumns: vi.fn() }));
@@ -57,7 +57,7 @@ describe('IssuePanel', () => {
         vi.mocked(savePlan).mockReset();
         vi.mocked(postComment).mockReset();
         vi.mocked(setIssueState).mockReset();
-        vi.mocked(setIssueLabels).mockReset();
+        vi.mocked(changeIssueLabels).mockReset();
         vi.mocked(getRepoLabels).mockReset().mockResolvedValue([
             { name: 'bug', color: 'd73a4a' },
             { name: 'customer', color: '5319e7' },
@@ -384,7 +384,7 @@ describe('IssuePanel', () => {
 
     it('edits labels', async () => {
         const user = userEvent.setup();
-        vi.mocked(setIssueLabels).mockResolvedValue({
+        vi.mocked(changeIssueLabels).mockResolvedValue({
             status: 'done',
             issue: issue({ labels: [{ name: 'bug', color: 'd73a4a' }, { name: 'customer', color: '5319e7' }] }),
         });
@@ -393,7 +393,7 @@ describe('IssuePanel', () => {
         expect(getRepoLabels).toHaveBeenCalledWith(1);
         await user.click(await screen.findByRole('checkbox', { name: 'customer' }));
         await user.click(screen.getByRole('button', { name: 'Save labels' }));
-        expect(setIssueLabels).toHaveBeenCalledWith(11, ['bug', 'customer']);
+        expect(changeIssueLabels).toHaveBeenCalledWith(11, ['customer'], []);
         await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'customer' })).toBeNull());
         expect(screen.getByText('customer')).toBeInTheDocument();
     });

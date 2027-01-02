@@ -9,7 +9,7 @@ import { readDraft, readNoteDraft, writeDraft, writeNoteDraft } from '@/lib/draf
 import type { PanelLeave } from '@/lib/panelLeave';
 import { ageAgo } from '@/lib/time';
 import { getColumns } from '@/services/board';
-import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
+import { changeIssueLabels, getIssue, postComment, savePlan, setIssueState } from '@/services/issues';
 import {
     PRIORITIES,
     type BoardColumn,
@@ -366,10 +366,16 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         }
     };
 
+    /** Sends only the labels the owner turned on or off. */
     const saveLabels = async (labels: string[]) => {
+        const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+        const shown = (detail?.labels ?? []).map((l) => l.name);
+        const add = labels.filter((l) => !shown.some((s) => same(s, l)));
+        const remove = shown.filter((s) => !labels.some((l) => same(l, s)));
+        if (add.length === 0 && remove.length === 0) return true;
         startAction();
         try {
-            if (answered(await setIssueLabels(issueId, labels))) onChanged?.();
+            if (answered(await changeIssueLabels(issueId, add, remove))) onChanged?.();
             return true;
         } catch (err) {
             failed(err, 'Could not save the labels.');

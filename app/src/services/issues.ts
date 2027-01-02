@@ -35,5 +35,9 @@ export const postComment = (id: number, body: string): Promise<IssueAction> =>
 export const setIssueState = (id: number, state: IssueState): Promise<IssueAction> =>
     request(action(() => api.post(`/issues/${id}/state`, { state })), 'Could not change the issue.', gone);
 
+/** Adds and removes only the named labels. Labels the owner left alone stay as they are on GitHub. */
+export const changeIssueLabels = (id: number, add: string[], remove: string[]): Promise<IssueAction> =>
+    request(action(() => api.post(`/issues/${id}/labels/changes`, { add, remove })), 'Could not save the labels.', gone);
+
 export const setIssueLabels = (id: number, labels: string[]): Promise<IssueAction> =>
     request(action(() => api.put(`/issues/${id}/labels`, { labels })), 'Could not save the labels.', gone);

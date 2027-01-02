@@ -1,5 +1,5 @@
 import api from '@/services/api';
-import { actionOf, postComment, setIssueLabels, setIssueState } from '@/services/issues';
+import { actionOf, changeIssueLabels, postComment, setIssueLabels, setIssueState } from '@/services/issues';
 import { issue } from './inbox/fixtures';
 
 vi.mock('@/services/api', () => ({ default: { post: vi.fn(), put: vi.fn() } }));
@@ -33,5 +33,8 @@ describe('issue actions', () => {
         expect(api.post).toHaveBeenCalledWith('/issues/11/comments', { body: 'On it.' });
         expect(api.post).toHaveBeenCalledWith('/issues/11/state', { state: 'Closed' });
         expect(api.put).toHaveBeenCalledWith('/issues/11/labels', { labels: ['bug'] });
+
+        await changeIssueLabels(11, ['question'], ['bug']);
+        expect(api.post).toHaveBeenCalledWith('/issues/11/labels/changes', { add: ['question'], remove: ['bug'] });
     });
 });
