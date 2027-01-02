@@ -105,6 +105,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     const [notice, setNotice] = useState<string | null>(null);
     const [writes, setWrites] = useState<PanelWrite[]>([]);
     const openWrites = useRef<PanelWrite[]>([]);
+    const seenDone = useRef(new Set<number>());
     const noteHelpId = useId();
     const signInId = useId();
     const replyRef = useRef<HTMLDivElement>(null);
@@ -320,17 +321,20 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     };
 
     /**
-     * Loads the panel's changes on the way to GitHub. One that was on the way and is no longer listed reached GitHub,
-     * so the issue loads again, and a comment's draft goes once it is the text that went out.
+     * Loads the panel's changes on the way to GitHub. One listed as done, or one that was on the way and is no longer
+     * listed, reached GitHub, so the issue loads again, and a comment's draft goes once it is the text that went out.
      */
     const loadWrites = async () => {
-        let next: PanelWrite[];
+        let listed: PanelWrite[];
         try {
-            next = await getPanelWrites(issueId);
+            listed = await getPanelWrites(issueId);
         } catch {
             return;
         }
-        const landed = openWrites.current.filter((w) => !next.some((n) => n.id === w.id));
+        const next = listed.filter((w) => w.status !== 'done');
+        const done = listed.filter((w) => w.status === 'done' && !seenDone.current.has(w.id));
+        for (const w of done) seenDone.current.add(w.id);
+        const landed = [...done, ...openWrites.current.filter((w) => !listed.some((n) => n.id === w.id))];
         openWrites.current = next.filter((w) => w.status !== 'failed');
         setWrites(next);
         if (landed.length === 0) return;

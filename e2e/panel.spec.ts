@@ -78,12 +78,10 @@ test('with the GitHub tokens gone a comment waits for the next sign-in and then 
     await expect
         .poll(async () => (await recordedWrites()).slice(before), { timeout: 10_000 })
         .toEqual([{ method: 'POST', path: '/repos/owner/beta/issues/1/comments', body: { body: 'A fix is ready to try.' }, login: 'owner' }]);
-    await expect(async () => {
-        await page.reload();
-        await expect(page.getByRole('region', { name: 'Issue beta #1' }).getByRole('list', { name: 'Comments' })).toContainText('A fix is ready to try.', {
-            timeout: 1000,
-        });
-    }).toPass({ timeout: 10_000 });
+    // The panel sees the comment land, shows it and lets the draft go.
+    const back = page.getByRole('region', { name: 'Issue beta #1' });
+    await expect(back.getByRole('list', { name: 'Comments' })).toContainText('A fix is ready to try.', { timeout: 10_000 });
+    await expect(back.getByRole('textbox', { name: 'Reply on GitHub' })).toHaveValue('');
 });
 
 test('on a wide window the panel fills the viewport height beside a short issue', async ({ page }) => {

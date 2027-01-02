@@ -398,6 +398,20 @@ describe('IssuePanel', () => {
         expect(getIssue).toHaveBeenCalledTimes(2);
     });
 
+    it('a comment that reached GitHub before the panel opened clears its draft once', async () => {
+        const first = render(<Harness />);
+        await userEvent.setup().type(await screen.findByRole('textbox', { name: 'Reply on GitHub' }), 'On it.');
+        first.unmount();
+        vi.mocked(getPanelWrites).mockResolvedValue([write({ status: 'done' })]);
+        vi.mocked(getIssue).mockResolvedValue(issue({ comments: [ownComment(905, 'On it.')] }));
+
+        render(<Harness />);
+
+        await waitFor(() => expect(screen.getByRole('textbox', { name: 'Reply on GitHub' })).toHaveValue(''));
+        expect(screen.getByRole('list', { name: 'Comments' })).toHaveTextContent('On it.');
+        expect(screen.queryByRole('list', { name: 'Changes on the way to GitHub' })).toBeNull();
+    });
+
     it('a change that waits for a sign-in asks for the sign-in and keeps the issue as shown', async () => {
         const user = userEvent.setup();
         vi.mocked(setIssueState).mockResolvedValue({ status: 'waitingForSignIn' });
