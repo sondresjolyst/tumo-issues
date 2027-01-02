@@ -39,7 +39,7 @@ test('comment, close, reopen and labels go to GitHub as the owner', async ({ pag
         { method: 'POST', path: '/repos/owner/alpha/issues/1/comments', body: { body: 'Thanks, a fix is on the way.' }, login: 'owner' },
         { method: 'PATCH', path: '/repos/owner/alpha/issues/1', body: { state: 'closed', state_reason: 'completed' }, login: 'owner' },
         { method: 'PATCH', path: '/repos/owner/alpha/issues/1', body: { state: 'open', state_reason: 'reopened' }, login: 'owner' },
-        { method: 'PUT', path: '/repos/owner/alpha/issues/1/labels', body: { labels: ['bug', 'question'] }, login: 'owner' },
+        { method: 'POST', path: '/repos/owner/alpha/issues/1/labels', body: { labels: ['question'] }, login: 'owner' },
     ]);
 });
 
