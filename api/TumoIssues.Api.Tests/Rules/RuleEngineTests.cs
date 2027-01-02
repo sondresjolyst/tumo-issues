@@ -252,13 +252,18 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
             Labels = [new GhLabel("bug", "d73a4a"), new GhLabel("customer", "ededed")],
             UpdatedAt = new DateTimeOffset(2026, 12, 20, 9, 30, 0, TimeSpan.Zero),
         };
-        factory.GitHub.Map(HttpMethod.Put, "/repos/owner/garge-app/issues/42/labels", _ => FakeGitHub.Json(labeled.Labels));
-        factory.GitHub.Map(HttpMethod.Get, "/repos/owner/garge-app/issues/42", _ => FakeGitHub.Json(labeled));
+        factory.GitHub.Map(HttpMethod.Post, "/repos/owner/garge-app/issues/42/labels", _ => FakeGitHub.Json(labeled.Labels));
         using var client = await factory.SignedInClientAsync();
 
-        var response = await client.PutAsJsonAsync($"/api/issues/{IssueId}/labels", new { labels = labeled.Labels.Select(l => l.Name) }, Ct);
+        var answer = client.PutAsJsonAsync($"/api/issues/{IssueId}/labels", new { labels = labeled.Labels.Select(l => l.Name) }, Ct);
+        // The runner's loop does not run in tests, so the test drains until the panel answers.
+        while (!answer.IsCompleted)
+        {
+            await factory.DrainAsync();
+            await Task.WhenAny(answer, Task.Delay(20, Ct));
+        }
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await answer).StatusCode);
         Assert.Equal([rule.Id], (await RunsAsync()).Select(r => r.RuleId));
         Assert.NotNull((await QueryAsync(db => db.InboxEntries.SingleAsync(Ct))).TriagedAt);
     }

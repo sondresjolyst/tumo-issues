@@ -1,13 +1,11 @@
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using TumoIssues.Api.Features.Board;
-using TumoIssues.Api.Features.Rules;
 using TumoIssues.Api.GitHub;
 using TumoIssues.Api.Infrastructure;
 using TumoIssues.Api.Models;
 using TumoIssues.Api.Runner;
-using TumoIssues.Api.Sync;
 
 namespace TumoIssues.Api.Features.Issues;
 
@@ -19,8 +17,15 @@ public sealed record StateRequest(IssueState State);
 
 public sealed record LabelsRequest(string[] Labels);
 
-/// <summary>The labels the owner added and removed in the panel. Labels it left alone stay as they are on GitHub.</summary>
-public sealed record LabelChangesRequest(string[] Add, string[] Remove);
+/// <summary>The answer to a change the runner has not sent yet. <see cref="Status"/> is queued or waitingForSignIn.</summary>
+public sealed record QueuedDto(string Status);
+
+/// <summary>The settings of the issue panel's GitHub changes, from the <c>IssueActions</c> section.</summary>
+public sealed class IssueActionOptions
+{
+    /// <summary>How long a comment, state or label change waits for the runner before it answers queued.</summary>
+    public TimeSpan WriteWait { get; set; } = TimeSpan.FromSeconds(10);
+}
 
 public sealed class PlanRequestValidator : AbstractValidator<PlanRequest>
 {
@@ -59,33 +64,22 @@ public sealed class LabelsRequestValidator : AbstractValidator<LabelsRequest>
     }
 }
 
-public sealed class LabelChangesRequestValidator : AbstractValidator<LabelChangesRequest>
-{
-    public LabelChangesRequestValidator()
-    {
-        RuleFor(r => r.Add).NotNull();
-        RuleFor(r => r.Remove).NotNull();
-        RuleFor(r => r).Must(r => r.Add is null || r.Remove is null || r.Add.Length + r.Remove.Length is > 0 and <= LabelsRequestValidator.MaxLabels)
-            .WithMessage($"Change from 1 to {LabelsRequestValidator.MaxLabels} labels.");
-        RuleForEach(r => r.Add).NotEmpty().MaximumLength(LabelsRequestValidator.MaxLabelLength);
-        RuleForEach(r => r.Remove).NotEmpty().MaximumLength(LabelsRequestValidator.MaxLabelLength);
-    }
-}
-
 /// <summary>
-/// What the owner does to an issue. Comments, state and labels go to GitHub as the owner, and GitHub's answer is
-/// stored right away so the page shows it before the webhook arrives, together with the rules it fires. The plan
-/// never leaves the app.
+/// What the owner does to an issue. Comments, state and labels go to the owner write runner, which sends them to
+/// GitHub as the owner one at a time with the other owner writes and stores GitHub's answer with the rules it fires.
+/// The plan never leaves the app.
 /// </summary>
-public sealed partial class IssueActionEndpoints : IEndpoint
+public sealed class IssueActionEndpoints : IEndpoint
 {
+    public const string Queued = "queued";
+    public const string WaitingForSignIn = "waitingForSignIn";
+
     public void Map(IEndpointRouteBuilder app)
     {
         app.MapPut("/api/issues/{id:long}/plan", PlanAsync).WithValidation<PlanRequest>();
         app.MapPost("/api/issues/{id:long}/comments", CommentAsync).WithValidation<CommentRequest>();
         app.MapPost("/api/issues/{id:long}/state", StateAsync).WithValidation<StateRequest>();
         app.MapPut("/api/issues/{id:long}/labels", LabelsAsync).WithValidation<LabelsRequest>();
-        app.MapPost("/api/issues/{id:long}/labels/changes", LabelChangesAsync).WithValidation<LabelChangesRequest>();
     }
 
     /// <summary>The issue's repository and number, null for a pull request, a deleted issue or one in a removed repository.</summary>
@@ -145,173 +139,63 @@ public sealed partial class IssueActionEndpoints : IEndpoint
     }
 
     private static async Task<IResult> CommentAsync(
-        long id, CommentRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
-        RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+        long id, CommentRequest request, AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options, CancellationToken ct)
     {
-        if (await FindTargetAsync(db, id, ct) is not { } target)
+        if (await FindTargetAsync(db, id, ct) is null)
             return Results.NotFound();
-        GhComment comment;
-        try
-        {
-            comment = await github.CommentAsync(target.FullName, target.Number, request.Body, ct);
-        }
-        catch (Exception ex) when (GitHubErrors.ToResult(ex) is { } result)
-        {
-            return result;
-        }
-
-        try
-        {
-            await StoreAsync(db, events, rules, ownerWrites, () => writer.UpsertCommentAsync(comment, id, isNew: true, ct),
-                e => e.CommentId == comment.Id, ct);
-            var stored = await db.Comments
-                .Where(c => c.Id == comment.Id)
-                .Select(c => new CommentDto(c.Id, c.AuthorLogin, c.AuthorIsBot, c.Body, c.CreatedAt))
-                .SingleAsync(ct);
-            return Results.Json(stored, statusCode: StatusCodes.Status201Created);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            // GitHub's own answer is the comment, so the shape stays the same when the store failed.
-            var answered = Results.Json(
-                new CommentDto(comment.Id, comment.User?.Login ?? "ghost", string.Equals(comment.User?.Type, "Bot", StringComparison.Ordinal), comment.Body ?? "", comment.CreatedAt),
-                statusCode: StatusCodes.Status201Created);
-            return await AfterLocalFailureAsync(ex, id, db, logger, _ => answered, ct);
-        }
+        return await QueueAndAnswerAsync(db, queue, options, id, [(OwnerWriteKind.Comment, request.Body)], ct);
     }
 
     private static async Task<IResult> StateAsync(
-        long id, StateRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
-        RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+        long id, StateRequest request, AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options, CancellationToken ct)
     {
-        if (await FindTargetAsync(db, id, ct) is not { } target)
+        if (await FindTargetAsync(db, id, ct) is null)
             return Results.NotFound();
-        GhIssue issue;
-        try
-        {
-            issue = await github.SetStateAsync(target.FullName, target.Number, request.State, ct);
-        }
-        catch (Exception ex) when (GitHubErrors.ToResult(ex) is { } result)
-        {
-            return result;
-        }
-        return await StoreAndReadAsync(issue, target, id, db, writer, events, rules, ownerWrites, logger, _ => false, ct);
+        var kind = request.State == IssueState.Closed ? OwnerWriteKind.Close : OwnerWriteKind.Reopen;
+        return await QueueAndAnswerAsync(db, queue, options, id, [(kind, null)], ct);
     }
 
+    /// <summary>
+    /// Removes the labels the request leaves out and adds the new ones, one write each. GitHub matches label names
+    /// ignoring case.
+    /// </summary>
     private static async Task<IResult> LabelsAsync(
-        long id, LabelsRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
-        RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+        long id, LabelsRequest request, AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options, CancellationToken ct)
     {
-        if (await FindTargetAsync(db, id, ct) is not { } target)
+        if (await FindTargetAsync(db, id, ct) is null)
             return Results.NotFound();
-        GhIssue issue;
-        try
-        {
-            issue = await github.SetLabelsAsync(target.FullName, target.Number, request.Labels, ct);
-        }
-        catch (Exception ex) when (GitHubErrors.ToResult(ex) is { } result)
-        {
-            return result;
-        }
-        return await StoreAndReadAsync(issue, target, id, db, writer, events, rules, ownerWrites, logger,
-            e => e.Trigger == RuleTrigger.LabelAdded && request.Labels.Any(l => string.Equals(l.Trim(), e.Label?.Trim(), StringComparison.OrdinalIgnoreCase)), ct);
+        var stored = (await db.Issues.AsNoTracking().Where(i => i.Id == id).Select(i => i.Labels).SingleAsync(ct))
+            .Select(l => l.Name.Trim())
+            .ToList();
+        var wanted = request.Labels.Select(l => l.Trim()).ToList();
+        List<(OwnerWriteKind, string?)> writes =
+        [
+            .. stored.Where(s => !wanted.Contains(s, StringComparer.OrdinalIgnoreCase)).Select(s => (OwnerWriteKind.RemoveLabel, (string?)s)),
+            .. wanted.Where(w => !stored.Contains(w, StringComparer.OrdinalIgnoreCase)).Select(w => (OwnerWriteKind.AddLabel, (string?)w)),
+        ];
+        return await QueueAndAnswerAsync(db, queue, options, id, writes, ct);
     }
 
     /// <summary>
-    /// Removes, then adds, each named label on GitHub, and stores the labels GitHub answers last. When GitHub refuses
-    /// one, the labels it answered for the changes before it are stored before the refusal is answered.
+    /// Queues the writes for the runner and waits up to <see cref="IssueActionOptions.WriteWait"/> for them. When all
+    /// went through it answers with the stored issue. A write still in the queue answers <c>queued</c> with 202, and
+    /// one that waits for a sign-in answers <c>waitingForSignIn</c> with 202. Both go to GitHub later by themselves.
     /// </summary>
-    private static async Task<IResult> LabelChangesAsync(
-        long id, LabelChangesRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
-        RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+    private static async Task<IResult> QueueAndAnswerAsync(
+        AppDbContext db, OwnerWriteRequests queue, IOptions<IssueActionOptions> options, long id,
+        List<(OwnerWriteKind, string?)> writes, CancellationToken ct)
     {
-        if (await FindTargetAsync(db, id, ct) is not { } target)
-            return Results.NotFound();
-        IReadOnlyList<GhLabel>? labels = null;
-        IResult? refused = null;
-        try
-        {
-            foreach (var label in request.Remove)
-                labels = await github.RemoveLabelAsync(target.FullName, target.Number, label.Trim(), ct) ?? labels;
-            foreach (var label in request.Add)
-                labels = await github.AddLabelAsync(target.FullName, target.Number, label.Trim(), ct);
-        }
-        catch (Exception ex) when (GitHubErrors.ToResult(ex) is { } result)
-        {
-            if (labels is null)
-                return result;
-            refused = result;
-        }
-        try
-        {
-            if (labels is not null)
-            {
-                await StoreAsync(db, events, rules, ownerWrites, () => writer.ReplaceLabelsAsync(id, labels, ct),
-                    e => e.Trigger == RuleTrigger.LabelAdded && request.Add.Any(l => string.Equals(l.Trim(), e.Label?.Trim(), StringComparison.OrdinalIgnoreCase)), ct);
-            }
-            if (refused is not null)
-                return refused;
-            return await IssueEndpoints.LoadDetailAsync(db, id, ct) is { } detail ? Results.Ok(detail) : Results.NotFound();
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return refused ?? await AfterLocalFailureAsync(ex, id, db, logger, detail => Results.Ok(detail), ct);
-        }
-    }
-
-    private static async Task<IResult> StoreAndReadAsync(
-        GhIssue issue, Target target, long id, AppDbContext db, IssueWriter writer, RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites,
-        ILogger<IssueActionEndpoints> logger, Predicate<RuleEvent> own, CancellationToken ct)
-    {
-        try
-        {
-            await StoreAsync(db, events, rules, ownerWrites, () => writer.UpsertIssueAsync(issue, target.RepositoryId, isNew: false, ct), own, ct);
-            return await IssueEndpoints.LoadDetailAsync(db, id, ct) is { } detail ? Results.Ok(detail) : Results.NotFound();
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return await AfterLocalFailureAsync(ex, id, db, logger, detail => Results.Ok(detail), ct);
-        }
-    }
-
-    /// <summary>
-    /// Stores GitHub's answer and runs the rules it fires in one transaction, then wakes the runner when they queued
-    /// GitHub writes. The owner's own change, picked by <paramref name="own"/>, is never taken as a rule write's echo.
-    /// </summary>
-    private static async Task StoreAsync(
-        AppDbContext db, RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, Func<Task> store, Predicate<RuleEvent> own, CancellationToken ct)
-    {
-        var queued = await db.RetryOnUniqueViolationAsync(async () =>
-        {
-            // What a failed try reported is gone with its rollback.
-            events.Clear();
-            await using var transaction = await db.Database.BeginTransactionAsync(ct);
-            await store();
-            events.MarkAnswered(own);
-            var fired = await rules.FireAsync(ct);
-            await transaction.CommitAsync(ct);
-            return fired;
-        });
-        if (queued)
-            ownerWrites.Wake();
-    }
-
-    /// <summary>
-    /// GitHub took the action but the local write failed, for example because a webhook removed the issue at the same
-    /// moment. The webhook or the sync brings the rest up to date, so the answer is built from the stored issue, or is 404 when it is gone.
-    /// </summary>
-    private static async Task<IResult> AfterLocalFailureAsync(
-        Exception failure, long id, AppDbContext db, ILogger<IssueActionEndpoints> logger, Func<IssueDetailDto, IResult> answer, CancellationToken ct)
-    {
-        LogLocalWriteFailed(logger, failure.GetType().Name);
-        db.ChangeTracker.Clear();
+        var states = await queue.WaitAsync(await queue.AddAsync(OwnerWriteOrigin.Panel, id, writes, ct), options.Value.WriteWait, ct);
+        if (states.Any(s => s.Open))
+            return Results.Json(new QueuedDto(Queued), statusCode: StatusCodes.Status202Accepted);
+        if (states.FirstOrDefault(s => s.Status is OwnerWriteStatus.Failed or OwnerWriteStatus.NotAttempted) is { } failed)
+            return GitHubErrors.ToResult(failed.Code);
+        if (states.Any(s => s.Status == OwnerWriteStatus.Waiting))
+            return Results.Json(new QueuedDto(WaitingForSignIn), statusCode: StatusCodes.Status202Accepted);
         return await IssueEndpoints.LoadDetailAsync(db, id, ct) is { } detail
-            ? answer(detail)
-            : Results.Json(new { code = "issueGone" }, statusCode: StatusCodes.Status404NotFound);
+            ? Results.Ok(detail)
+            : Results.Json(new { code = GitHubErrors.IssueGone }, statusCode: StatusCodes.Status404NotFound);
     }
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "GitHub took an owner action but the local write failed with {ExceptionType}")]
-    private static partial void LogLocalWriteFailed(ILogger logger, string exceptionType);
 
     private sealed record Target(long RepositoryId, string FullName, int Number);
 }
