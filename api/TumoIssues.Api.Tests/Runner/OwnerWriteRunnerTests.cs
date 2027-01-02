@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
@@ -651,7 +652,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         // The request was on its way when something unexpected broke, so GitHub may have taken it.
         factory.GitHub.Map(HttpMethod.Post, $"{RepoPath}/1/labels", _ => throw new InvalidOperationException("The connection broke."));
 
-        await Assert.ThrowsAnyAsync<Exception>(factory.DrainAsync);
+        await factory.DrainAsync();
 
         var write = Assert.Single(await WritesAsync());
         Assert.Equal((OwnerWriteStatus.Failed, OwnerWriteRunner.Interrupted), (write.Status, write.Code));
@@ -669,7 +670,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     }
 
     [Fact]
-    public async Task Failure_before_github_was_called_tries_the_row_again()
+    public async Task Failure_before_github_was_called_tries_the_row_again_with_no_try_counted()
     {
         var issue = SeedIssue(1);
         await SeedAsync(issue);
@@ -678,12 +679,80 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         await using var broken = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
             services.AddScoped<IGitHubUserTokens, BrokenTokens>()));
 
-        await Assert.ThrowsAnyAsync<Exception>(() => broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct));
+        await broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct);
 
         Assert.Empty(RepoRequests());
         var write = Assert.Single(await WritesAsync());
-        Assert.Equal((OwnerWriteStatus.Queued, 1, false), (write.Status, write.Attempts, write.EchoPending));
+        Assert.Equal((OwnerWriteStatus.Queued, 0, false), (write.Status, write.Attempts, write.EchoPending));
         Assert.True(write.NotBefore > DateTimeOffset.UtcNow);
+    }
+
+    [Fact]
+    public async Task Row_that_fails_here_does_not_stop_the_rows_behind_it()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"), Write(OwnerWriteKind.AddLabel, issue.Id, "customer"));
+        // The first token lookup fails, as when the database drops a connection, and the next ones work.
+        var tokens = new FlakyTokens(failures: 1);
+        await using var flaky = factory.WithWebHostBuilder(b => b.ConfigureServices(services => tokens.WrapIn(services)));
+
+        await flaky.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct);
+
+        var writes = await WritesAsync();
+        Assert.Equal([(OwnerWriteStatus.Queued, 1), (OwnerWriteStatus.Done, 0)], writes.Select(w => (w.Status, w.LocalFailures)));
+        var sent = Assert.Single(RepoRequests());
+        Assert.Equal("customer", JsonElement.Parse(sent.Body).GetProperty("labels")[0].GetString());
+    }
+
+    [Fact]
+    public async Task Row_that_keeps_failing_here_fails_after_the_cap()
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await QueueAsync(Write(OwnerWriteKind.AddLabel, issue.Id, "bug"));
+        await using var broken = factory.WithWebHostBuilder(b => b.ConfigureServices(services =>
+            services.AddScoped<IGitHubUserTokens, BrokenTokens>()));
+        var runner = broken.Services.GetRequiredService<OwnerWriteRunner>();
+        factory.Clock.Now = DateTimeOffset.UtcNow;
+
+        for (var run = 0; run < OwnerWriteRunner.MaxLocalFailures; run++)
+        {
+            await runner.DrainAsync(Ct);
+            factory.Clock.Now += OwnerWriteRunner.RetryWait;
+        }
+
+        var write = Assert.Single(await WritesAsync());
+        Assert.Equal((OwnerWriteStatus.Failed, OwnerWriteRunner.LocalFailure, OwnerWriteRunner.MaxLocalFailures, 0),
+            (write.Status, write.Code, write.LocalFailures, write.Attempts));
+        Assert.Empty(RepoRequests());
+    }
+
+    /// <summary>Fails the first token lookups, then asks the tokens the app stores.</summary>
+    private sealed class FlakyTokens(int failures)
+    {
+        private int _left = failures;
+
+        public void WrapIn(IServiceCollection services)
+        {
+            var stored = services.Last(d => d.ServiceType == typeof(IGitHubUserTokens));
+            services.Remove(stored);
+            services.Add(new ServiceDescriptor(typeof(IGitHubUserTokens), sp => new Tokens(this, Create(sp, stored)), stored.Lifetime));
+        }
+
+        private static IGitHubUserTokens Create(IServiceProvider sp, ServiceDescriptor stored) =>
+            stored.ImplementationInstance as IGitHubUserTokens
+            ?? (IGitHubUserTokens)(stored.ImplementationFactory?.Invoke(sp) ?? ActivatorUtilities.CreateInstance(sp, stored.ImplementationType!));
+
+        private sealed class Tokens(FlakyTokens flaky, IGitHubUserTokens inner) : IGitHubUserTokens
+        {
+            public Task<string?> GetAccessTokenAsync(string userId, CancellationToken ct) =>
+                Interlocked.Decrement(ref flaky._left) >= 0
+                    ? throw new InvalidOperationException("The database went away.")
+                    : inner.GetAccessTokenAsync(userId, ct);
+
+            public Task RemoveTokensAsync(string userId, CancellationToken ct) => inner.RemoveTokensAsync(userId, ct);
+        }
     }
 
     [Fact]

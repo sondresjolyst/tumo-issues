@@ -22,6 +22,12 @@ public sealed partial class OwnerWriteRunner(
     /// <summary>The code of a write a stopped process left running. Whether GitHub took it is not known.</summary>
     public const string Interrupted = "interrupted";
 
+    /// <summary>The code of a write whose runs kept failing here before GitHub was called.</summary>
+    public const string LocalFailure = "localFailure";
+
+    /// <summary>How many runs of a write may fail here before GitHub was called before the write fails.</summary>
+    public const int MaxLocalFailures = 10;
+
     /// <summary>The code of a close rule comment that was not posted because the close it goes with failed.</summary>
     public const string CloseFailed = "closeFailed";
 
@@ -83,7 +89,8 @@ public sealed partial class OwnerWriteRunner(
     /// <summary>
     /// Runs the queued rows that are due, one at a time, until none is left. Returns how many it took. It first fails
     /// the rows a stopped instance left running. A stop lets the row in progress finish and takes no new one, and so
-    /// does a lost lock.
+    /// does a lost lock. A row that failed here goes on to the rows behind it, and a row that fails twice in one drain
+    /// ends the drain, since it could not be put back.
     /// </summary>
     public async Task<int> DrainAsync(CancellationToken ct)
     {
@@ -93,11 +100,15 @@ public sealed partial class OwnerWriteRunner(
             await using var sender = await SenderLock.TakeAsync(scopes, logger, ct);
             await FailInterruptedAsync(ct);
             var count = 0;
+            var broken = new HashSet<long>();
             try
             {
                 while (!ct.IsCancellationRequested && await NextDueAsync(ct) is { } id)
                 {
-                    if (await RunAsync(id, sender, CancellationToken.None) is not (RunOutcome.Skipped or RunOutcome.Held))
+                    var outcome = await RunAsync(id, sender, CancellationToken.None);
+                    if (outcome == RunOutcome.Broken && !broken.Add(id))
+                        break;
+                    if (outcome is not (RunOutcome.Skipped or RunOutcome.Held))
                         count++;
                 }
             }
@@ -254,6 +265,9 @@ public sealed partial class OwnerWriteRunner(
 
         /// <summary>The row waits for an earlier comment of its rule run, so it was put back without a GitHub call.</summary>
         Held,
+
+        /// <summary>The run failed outside GitHub's answers, and the row is back in the queue or failed.</summary>
+        Broken,
     }
 
     /// <summary>
@@ -269,6 +283,12 @@ public sealed partial class OwnerWriteRunner(
         {
             outcome = await RunRowAsync(id, sender, ct);
             return outcome.Value;
+        }
+        catch (Exception ex) when (ex is not SenderLockLostException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            LogRunFailed(logger, id, ex);
+            outcome = RunOutcome.Broken;
+            return RunOutcome.Broken;
         }
         finally
         {
@@ -433,7 +453,6 @@ public sealed partial class OwnerWriteRunner(
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
         {
-            LogRunFailed(logger, id, ex);
             db.ChangeTracker.Clear();
             await EndBrokenRunAsync(db, id, services.GetRequiredService<GitHubRequestMarker>().Sent);
             throw;
@@ -491,8 +510,9 @@ public sealed partial class OwnerWriteRunner(
     }
 
     /// <summary>
-    /// Ends a row whose run failed outside GitHub's answers. Without a GitHub call it goes back to the queue, up to
-    /// <see cref="MaxAttempts"/> tries. After the call started, whether GitHub took it is not known.
+    /// Ends a row whose run failed outside GitHub's answers. Without a GitHub call it goes back to the queue and waits
+    /// <see cref="RetryWait"/>, with no try counted, since GitHub never saw it, until it failed so
+    /// <see cref="MaxLocalFailures"/> times. After the call started, whether GitHub took it is not known.
     /// </summary>
     private async Task EndBrokenRunAsync(AppDbContext db, long id, bool sent)
     {
@@ -508,10 +528,10 @@ public sealed partial class OwnerWriteRunner(
         }
         var notBefore = now + RetryWait;
         await row.ExecuteUpdateAsync(s => s
-            .SetProperty(w => w.Status, w => w.Attempts + 1 >= MaxAttempts ? OwnerWriteStatus.Failed : OwnerWriteStatus.Queued)
-            .SetProperty(w => w.Code, w => w.Attempts + 1 >= MaxAttempts ? Interrupted : null)
-            .SetProperty(w => w.FinishedAt, w => w.Attempts + 1 >= MaxAttempts ? now : null)
-            .SetProperty(w => w.Attempts, w => w.Attempts + 1)
+            .SetProperty(w => w.Status, w => w.LocalFailures + 1 >= MaxLocalFailures ? OwnerWriteStatus.Failed : OwnerWriteStatus.Queued)
+            .SetProperty(w => w.Code, w => w.LocalFailures + 1 >= MaxLocalFailures ? LocalFailure : null)
+            .SetProperty(w => w.FinishedAt, w => w.LocalFailures + 1 >= MaxLocalFailures ? now : null)
+            .SetProperty(w => w.LocalFailures, w => w.LocalFailures + 1)
             .SetProperty(w => w.EchoPending, false)
             .SetProperty(w => w.NotBefore, notBefore), CancellationToken.None);
     }

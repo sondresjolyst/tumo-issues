@@ -22,6 +22,15 @@ public static class GitHubErrors
         _ => null,
     };
 
+    /// <summary>The answer for an owner write that failed with <paramref name="code"/>.</summary>
+    public static IResult ToResult(string? code) => Results.Json(new { code }, statusCode: code switch
+    {
+        IssueGone => StatusCodes.Status404NotFound,
+        Forbidden => StatusCodes.Status403Forbidden,
+        Rejected => StatusCodes.Status422UnprocessableEntity,
+        _ => StatusCodes.Status503ServiceUnavailable,
+    });
+
     /// <summary>The answer for a failure of the GitHub call, or null for any other exception.</summary>
     public static IResult? ToResult(Exception ex) => ex switch
     {

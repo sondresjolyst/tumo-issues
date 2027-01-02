@@ -1,6 +1,7 @@
+import axios from 'axios';
 import { request } from '@/lib/request';
 import api from '@/services/api';
-import type { IssueAction, IssueComment, IssueDetail, IssueState, PendingAction, Plan, PlanRequest } from '@/services/types';
+import type { IssueAction, IssueComment, IssueDetail, IssueState, PanelWrite, PendingAction, Plan, PlanRequest } from '@/services/types';
 
 const gone = { 404: 'This issue is gone.' };
 
@@ -28,6 +29,17 @@ const action = (call: () => Promise<{ status: number; data: Answer }>) => async 
     const response = await call();
     return { data: actionOf(response.status, response.data) };
 };
+
+/** The panel's changes for the issue on the way to GitHub. An API without the list answers 404, so it shows none. */
+export const getPanelWrites = (id: number): Promise<PanelWrite[]> =>
+    request(
+        () =>
+            api.get<PanelWrite[]>(`/issues/${id}/writes`).catch((err: unknown) => {
+                if (axios.isAxiosError(err) && err.response?.status === 404) return { data: [] };
+                throw err;
+            }),
+        'Could not load the changes on the way to GitHub.',
+    );
 
 export const postComment = (id: number, body: string): Promise<IssueAction> =>
     request(action(() => api.post(`/issues/${id}/comments`, { body })), 'Could not post the comment.', gone);

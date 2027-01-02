@@ -19,6 +19,7 @@ vi.mock('@/services/issues', () => ({
     getIssue: vi.fn(),
     savePlan: vi.fn(),
     postComment: vi.fn(),
+    getPanelWrites: vi.fn().mockResolvedValue([]),
     setIssueState: vi.fn(),
     setIssueLabels: vi.fn(),
     changeIssueLabels: vi.fn(),

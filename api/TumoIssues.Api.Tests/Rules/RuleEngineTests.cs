@@ -252,15 +252,41 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
             Labels = [new GhLabel("bug", "d73a4a"), new GhLabel("customer", "ededed")],
             UpdatedAt = new DateTimeOffset(2026, 12, 20, 9, 30, 0, TimeSpan.Zero),
         };
-        factory.GitHub.Map(HttpMethod.Put, "/repos/owner/garge-app/issues/42/labels", _ => FakeGitHub.Json(labeled.Labels));
-        factory.GitHub.Map(HttpMethod.Get, "/repos/owner/garge-app/issues/42", _ => FakeGitHub.Json(labeled));
+        factory.GitHub.Map(HttpMethod.Post, "/repos/owner/garge-app/issues/42/labels", _ => FakeGitHub.Json(labeled.Labels));
         using var client = await factory.SignedInClientAsync();
 
-        var response = await client.PutAsJsonAsync($"/api/issues/{IssueId}/labels", new { labels = labeled.Labels.Select(l => l.Name) }, Ct);
+        var answer = client.PutAsJsonAsync($"/api/issues/{IssueId}/labels", new { labels = labeled.Labels.Select(l => l.Name) }, Ct);
+        // The runner's loop does not run in tests, so the test drains until the panel answers.
+        while (!answer.IsCompleted)
+        {
+            await factory.DrainAsync();
+            await Task.WhenAny(answer, Task.Delay(20, Ct));
+        }
 
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await answer).StatusCode);
         Assert.Equal([rule.Id], (await RunsAsync()).Select(r => r.RuleId));
         Assert.NotNull((await QueryAsync(db => db.InboxEntries.SingleAsync(Ct))).TriagedAt);
+    }
+
+    [Fact]
+    public async Task Rule_write_waits_behind_a_write_github_asked_to_wait()
+    {
+        var waitUntil = DateTimeOffset.UtcNow.AddHours(1);
+        await QueryAsync(db =>
+        {
+            db.OwnerWrites.Add(new OwnerWrite
+            {
+                Kind = OwnerWriteKind.AddLabel, IssueId = 1, Value = "x", Status = OwnerWriteStatus.Queued, Origin = OwnerWriteOrigin.Agent,
+                Attempts = 1, CreatedAt = DateTimeOffset.UtcNow, NotBefore = waitUntil,
+            });
+            return db.SaveChangesAsync(Ct);
+        });
+        await AddRuleAsync(RuleTrigger.IssueOpened, null, null, AddLabel("customer"));
+
+        await IssueEventAsync("opened");
+
+        var write = await QueryAsync(db => db.OwnerWrites.SingleAsync(w => w.Origin == OwnerWriteOrigin.Rule, Ct));
+        Assert.Equal(waitUntil, write.NotBefore, TimeSpan.FromMilliseconds(1));
     }
 
     [Fact]

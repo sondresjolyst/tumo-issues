@@ -97,6 +97,16 @@ export type IssueAction =
     | { status: 'sent' }
     | PendingAction;
 
+/** A panel change for the issue that has not reached GitHub yet, failed, or reached it a moment ago. */
+export interface PanelWrite {
+    id: number;
+    kind: 'AddLabel' | 'RemoveLabel' | 'Close' | 'Comment' | 'Reopen';
+    value: string | null;
+    status: 'queued' | 'waitingForSignIn' | 'failed' | 'done';
+    code: string | null;
+    createdAt: string;
+}
+
 export interface LinkedPullRequest {
     number: number;
     title: string;

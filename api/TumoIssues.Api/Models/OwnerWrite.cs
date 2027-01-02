@@ -65,6 +65,9 @@ public sealed class OwnerWrite
 
     public int Attempts { get; set; }
 
+    /// <summary>How many runs failed here before GitHub was called. They are no try, but a row keeps failing this way only so often.</summary>
+    public int LocalFailures { get; set; }
+
     /// <summary>
     /// Set while a write of a label or comment may still come back by webhook. A rule write's echo fires no rules. A
     /// bulk or agent write's webhook is its own change and is never taken as a rule write's echo. The first match

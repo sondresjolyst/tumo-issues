@@ -9,12 +9,14 @@ import { readDraft, readNoteDraft, writeDraft, writeNoteDraft } from '@/lib/draf
 import type { PanelLeave } from '@/lib/panelLeave';
 import { ageAgo } from '@/lib/time';
 import { getColumns } from '@/services/board';
-import { changeIssueLabels, getIssue, postComment, savePlan, setIssueState } from '@/services/issues';
+import { changeIssueLabels, getIssue, getPanelWrites, postComment, savePlan, setIssueState } from '@/services/issues';
 import {
     PRIORITIES,
     type BoardColumn,
     type IssueAction,
     type IssueDetail,
+    type IssueLabel,
+    type PanelWrite,
     type Plan,
     type PlanRequest,
     type Priority,
@@ -55,6 +57,49 @@ const planOf = (plan: Plan | null): PanelPlan => ({
 const WAITING = 'Waiting to go to GitHub. It goes out by itself.';
 const WAITING_FOR_SIGN_IN = 'Waiting to go to GitHub.';
 const ALREADY_POSTED = 'You posted this comment a moment ago.';
+const MAY_HAVE_POSTED = 'commentMayHavePosted';
+
+/** How often the panel looks again while a change is on the way to GitHub, and later how often once it waited a minute. */
+export const WRITES_POLL_MS = 3000;
+export const WRITES_SLOW_POLL_MS = 15000;
+const SLOW_AFTER_MS = 60000;
+
+const NEW_LABEL_COLOR = 'ededed';
+
+const sameLabel = (a: string, b: string | null) => a.trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+
+/** The issue's labels as they will be once its label changes on the way to GitHub have gone out. */
+function labelsToBe(labels: IssueLabel[], writes: PanelWrite[]): IssueLabel[] {
+    let next = labels;
+    for (const w of writes) {
+        if (w.status === 'failed' || (w.kind !== 'AddLabel' && w.kind !== 'RemoveLabel')) continue;
+        const name = w.value ?? '';
+        if (w.kind === 'RemoveLabel') next = next.filter((l) => !sameLabel(l.name, name));
+        else if (!next.some((l) => sameLabel(l.name, name))) next = [...next, { name, color: NEW_LABEL_COLOR }];
+    }
+    return next;
+}
+
+const EXCERPT = 60;
+
+function writeName(write: PanelWrite): string {
+    switch (write.kind) {
+        case 'Comment': {
+            const text = (write.value ?? '').trim();
+            return `Comment: ${text.length > EXCERPT ? `${text.slice(0, EXCERPT)}...` : text}`;
+        }
+        case 'Close':
+            return 'Close issue';
+        case 'Reopen':
+            return 'Reopen issue';
+        case 'AddLabel':
+            return `Add label ${write.value ?? ''}`;
+        case 'RemoveLabel':
+            return `Remove label ${write.value ?? ''}`;
+    }
+}
+
+const sameText = (a: string, b: string | null) => a.replace(/\r\n/g, '\n').trim() === (b ?? '').replace(/\r\n/g, '\n').trim();
 
 const selectClass = 'rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-sm text-gray-900 disabled:bg-gray-100';
 const badgeClass = 'rounded-full bg-gray-100 px-2 text-xs text-gray-700';
@@ -77,6 +122,9 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     const [pending, setPending] = useState<Pending>(null);
     const [actionError, setActionError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
+    const [writes, setWrites] = useState<PanelWrite[]>([]);
+    const openWrites = useRef<PanelWrite[]>([]);
+    const seenDone = useRef(new Set<number>());
     const noteHelpId = useId();
     const signInId = useId();
     const replyRef = useRef<HTMLDivElement>(null);
@@ -285,6 +333,71 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         else setActionError(actionErrorText(err, fallback));
     };
 
+    const clearReply = () => {
+        setReply('');
+        replyText.current = '';
+        writeDraft(issueId, '');
+    };
+
+    /**
+     * Loads the panel's changes on the way to GitHub. One listed as done, or one that was on the way and is no longer
+     * listed, reached GitHub, so the issue loads again, and a comment's draft goes once it is the text that went out.
+     */
+    const loadWrites = async () => {
+        let listed: PanelWrite[];
+        try {
+            listed = await getPanelWrites(issueId);
+        } catch {
+            return;
+        }
+        const next = listed.filter((w) => w.status !== 'done');
+        const done = listed.filter((w) => w.status === 'done' && !seenDone.current.has(w.id));
+        for (const w of done) seenDone.current.add(w.id);
+        const landed = [...done, ...openWrites.current.filter((w) => !listed.some((n) => n.id === w.id))];
+        openWrites.current = next.filter((w) => w.status !== 'failed');
+        setWrites(next);
+        if (landed.length === 0) return;
+        if (landed.some((w) => w.kind === 'Comment' && sameText(replyText.current, w.value))) clearReply();
+        getIssue(issueId).then((fresh) => {
+            showDetail(fresh);
+            onChanged?.();
+        }, () => {});
+    };
+    const loadWritesNow = useRef(loadWrites);
+    useEffect(() => {
+        loadWritesNow.current = loadWrites;
+    });
+
+    useEffect(() => {
+        void loadWritesNow.current();
+    }, [issueId]);
+
+    // While a change is on the way the panel looks again, less often after a minute, and not while the tab is hidden.
+    const onTheWay = writes.some((w) => w.status !== 'failed');
+    useEffect(() => {
+        if (!onTheWay) return;
+        const started = Date.now();
+        let timer: ReturnType<typeof setTimeout>;
+        const next = () => {
+            timer = setTimeout(
+                () => {
+                    if (document.visibilityState !== 'hidden') void loadWritesNow.current();
+                    next();
+                },
+                Date.now() - started > SLOW_AFTER_MS ? WRITES_SLOW_POLL_MS : WRITES_POLL_MS,
+            );
+        };
+        next();
+        const onVisible = () => {
+            if (document.visibilityState === 'visible') void loadWritesNow.current();
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            clearTimeout(timer);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
+    }, [onTheWay]);
+
     const startAction = () => {
         setActionError(null);
         setNotice(null);
@@ -312,18 +425,12 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                 return true;
             case 'waitingForSignIn':
                 onGitHubSignInNeeded();
-                setNotice(WAITING_FOR_SIGN_IN);
+                void loadWrites();
                 return false;
             case 'queued':
-                setNotice(WAITING);
+                void loadWrites();
                 return false;
         }
-    };
-
-    const clearReply = () => {
-        setReply('');
-        replyText.current = '';
-        writeDraft(issueId, '');
     };
 
     const comment = async () => {
@@ -366,12 +473,38 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         }
     };
 
-    /** Sends only the labels the owner turned on or off. */
+    /** Sends a failed change again, as the control that made it would. */
+    const retry = async (write: PanelWrite) => {
+        if (!detail) return;
+        startAction();
+        try {
+            let answer: IssueAction;
+            if (write.kind === 'Comment') answer = await postComment(issueId, write.value ?? '');
+            else if (write.kind === 'Close' || write.kind === 'Reopen') answer = await setIssueState(issueId, write.kind === 'Close' ? 'Closed' : 'Open');
+            else {
+                const name = write.value ?? '';
+                answer = await changeIssueLabels(issueId, write.kind === 'AddLabel' ? [name] : [], write.kind === 'RemoveLabel' ? [name] : []);
+            }
+            if (answered(answer)) void loadWrites();
+        } catch (err) {
+            failed(err, 'Could not send the change again.');
+        }
+    };
+
+    /** A comment that may have posted is not sent again for a while, so its text goes back in the reply box to check and edit. */
+    const putBack = (write: PanelWrite) => {
+        const text = write.value ?? '';
+        setReply(text);
+        replyText.current = text;
+        writeDraft(issueId, text);
+        replyRef.current?.querySelector<HTMLTextAreaElement>('[data-reply-box]')?.focus();
+    };
+
+    /** Sends only the labels the owner turned on or off, against the labels as they will be. */
     const saveLabels = async (labels: string[]) => {
-        const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-        const shown = (detail?.labels ?? []).map((l) => l.name);
-        const add = labels.filter((l) => !shown.some((s) => same(s, l)));
-        const remove = shown.filter((s) => !labels.some((l) => same(l, s)));
+        const shown = labelsToBe(detail?.labels ?? [], writes).map((l) => l.name);
+        const add = labels.filter((l) => !shown.some((s) => sameLabel(s, l)));
+        const remove = shown.filter((s) => !labels.some((l) => sameLabel(l, s)));
         if (add.length === 0 && remove.length === 0) return true;
         startAction();
         try {
@@ -485,7 +618,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
 
                     <LabelEditor
                         repoId={detail.repositoryId}
-                        current={detail.labels}
+                        current={labelsToBe(detail.labels, writes)}
                         disabled={githubBlocked}
                         describedBy={blockedBy}
                         onSave={saveLabels}
@@ -552,6 +685,41 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                             <Alert variant="info" role="status">
                                 {notice}
                             </Alert>
+                        )}
+                        {writes.length > 0 && (
+                            <ul aria-label="Recent changes to GitHub" className="flex flex-col gap-2">
+                                {writes.map((w) => (
+                                    <li
+                                        key={w.id}
+                                        className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-2 text-[13px] ${w.status === 'failed' ? 'border-red-200 bg-red-50 text-red-900' : 'border-gray-200 bg-gray-50 text-gray-700'}`}
+                                    >
+                                        <span className="font-semibold wrap-anywhere">{writeName(w)}</span>
+                                        <span>
+                                            {w.status === 'failed'
+                                                ? codeText(w.code, 'It did not reach GitHub.')
+                                                : w.status === 'waitingForSignIn'
+                                                  ? WAITING_FOR_SIGN_IN
+                                                  : WAITING}
+                                        </span>
+                                        {w.status === 'failed' && w.code === MAY_HAVE_POSTED && (
+                                            <button type="button" onClick={() => putBack(w)} className="font-semibold underline">
+                                                Put back in the reply box
+                                            </button>
+                                        )}
+                                        {w.status === 'failed' && w.code !== MAY_HAVE_POSTED && (
+                                            <button
+                                                type="button"
+                                                disabled={githubBlocked}
+                                                aria-describedby={blockedBy}
+                                                onClick={() => void retry(w)}
+                                                className="font-semibold underline disabled:cursor-not-allowed disabled:text-gray-500"
+                                            >
+                                                Try again
+                                            </button>
+                                        )}
+                                    </li>
+                                ))}
+                            </ul>
                         )}
                         <TextArea
                             label="Reply on GitHub"

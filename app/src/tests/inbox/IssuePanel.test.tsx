@@ -1,17 +1,18 @@
 import { useRef, useState } from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { IssuePanel } from '@/components/inbox/IssuePanel';
+import { IssuePanel, WRITES_POLL_MS, WRITES_SLOW_POLL_MS } from '@/components/inbox/IssuePanel';
 import { useOutsideClose } from '@/lib/useOutsideClose';
-import { changeIssueLabels, getIssue, postComment, savePlan, setIssueState } from '@/services/issues';
+import { changeIssueLabels, getIssue, getPanelWrites, postComment, savePlan, setIssueState } from '@/services/issues';
 import { getRepoLabels } from '@/services/repos';
 import { getColumns } from '@/services/board';
 import { getSavedReplies } from '@/services/savedReplies';
-import type { IssueAction, IssueComment, Plan } from '@/services/types';
+import type { IssueAction, IssueComment, PanelWrite, Plan } from '@/services/types';
 import { coded, columns, issue } from './fixtures';
 
 vi.mock('@/services/issues', () => ({
     getIssue: vi.fn(),
+    getPanelWrites: vi.fn(),
     savePlan: vi.fn(),
     postComment: vi.fn(),
     setIssueState: vi.fn(),
@@ -43,12 +44,22 @@ const ownComment = (id: number, body: string): IssueComment => ({
     body,
     createdAt: new Date().toISOString(),
 });
+const write = (change: Partial<PanelWrite>): PanelWrite => ({
+    id: 70,
+    kind: 'Comment',
+    value: 'On it.',
+    status: 'queued',
+    code: null,
+    createdAt: new Date().toISOString(),
+    ...change,
+});
 const withComment = (comment: IssueComment): IssueAction => ({ status: 'done', issue: issue({ comments: [comment] }) });
 
 describe('IssuePanel', () => {
     beforeEach(() => {
         sessionStorage.clear();
         vi.mocked(getIssue).mockReset().mockResolvedValue(issue());
+        vi.mocked(getPanelWrites).mockReset().mockResolvedValue([]);
         vi.mocked(getColumns).mockReset().mockResolvedValue(columns);
         vi.mocked(getSavedReplies).mockReset().mockResolvedValue([
             { id: 1, title: 'Thanks', body: 'Thanks for the report.', updatedAt: '2026-12-01T00:00:00Z' },
@@ -332,18 +343,34 @@ describe('IssuePanel', () => {
         expect(reply).toHaveValue('');
     });
 
-    it('a comment that waits keeps its draft and says it goes out by itself', async () => {
-        const user = userEvent.setup();
-        vi.mocked(postComment).mockResolvedValue({ status: 'queued' });
-        render(<Harness />);
-        const reply = await screen.findByRole('textbox', { name: 'Reply on GitHub' });
-        await user.type(reply, 'On it.');
-        await user.click(screen.getByRole('button', { name: 'Comment' }));
+    it('a comment that waits keeps its draft until it reaches GitHub', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+            vi.mocked(postComment).mockResolvedValue({ status: 'queued' });
+            render(<Harness />);
+            const reply = await screen.findByRole('textbox', { name: 'Reply on GitHub' });
+            await user.type(reply, 'On it.');
+            vi.mocked(getPanelWrites).mockResolvedValue([write({})]);
+            await user.click(screen.getByRole('button', { name: 'Comment' }));
 
-        expect(await screen.findByRole('status')).toHaveTextContent('Waiting to go to GitHub. It goes out by itself.');
-        expect(reply).toHaveValue('On it.');
-        expect(JSON.stringify(Object.values(sessionStorage))).toContain('On it.');
-        expect(screen.queryByRole('list', { name: 'Comments' })).toBeNull();
+            const changes = await screen.findByRole('list', { name: 'Recent changes to GitHub' });
+            expect(changes).toHaveTextContent('Comment: On it.');
+            expect(changes).toHaveTextContent('Waiting to go to GitHub. It goes out by itself.');
+            expect(reply).toHaveValue('On it.');
+            expect(JSON.stringify(Object.values(sessionStorage))).toContain('On it.');
+
+            // The runner sends it, so the next look finds it gone and the issue shows the comment.
+            vi.mocked(getPanelWrites).mockResolvedValue([]);
+            vi.mocked(getIssue).mockResolvedValue(issue({ comments: [ownComment(904, 'On it.')] }));
+            await vi.advanceTimersByTimeAsync(WRITES_POLL_MS);
+
+            expect(await screen.findByRole('list', { name: 'Comments' })).toHaveTextContent('On it.');
+            expect(reply).toHaveValue('');
+            expect(screen.queryByRole('list', { name: 'Recent changes to GitHub' })).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('a comment posted a moment ago says so and clears the reply', async () => {
@@ -371,15 +398,118 @@ describe('IssuePanel', () => {
         expect(getIssue).toHaveBeenCalledTimes(2);
     });
 
-    it('a change that waits for a sign-in asks for it once and keeps the issue as shown', async () => {
+    it('a comment that reached GitHub before the panel opened clears its draft once', async () => {
+        const first = render(<Harness />);
+        await userEvent.setup().type(await screen.findByRole('textbox', { name: 'Reply on GitHub' }), 'On it.');
+        first.unmount();
+        vi.mocked(getPanelWrites).mockResolvedValue([write({ status: 'done' })]);
+        vi.mocked(getIssue).mockResolvedValue(issue({ comments: [ownComment(905, 'On it.')] }));
+
+        render(<Harness />);
+
+        await waitFor(() => expect(screen.getByRole('textbox', { name: 'Reply on GitHub' })).toHaveValue(''));
+        expect(screen.getByRole('list', { name: 'Comments' })).toHaveTextContent('On it.');
+        expect(screen.queryByRole('list', { name: 'Recent changes to GitHub' })).toBeNull();
+    });
+
+    it('a change that waits for a sign-in asks for the sign-in and keeps the issue as shown', async () => {
         const user = userEvent.setup();
         vi.mocked(setIssueState).mockResolvedValue({ status: 'waitingForSignIn' });
         render(<Harness />);
-        await user.click(await screen.findByRole('button', { name: 'Close issue' }));
+        const close = await screen.findByRole('button', { name: 'Close issue' });
+        vi.mocked(getPanelWrites).mockResolvedValue([write({ kind: 'Close', value: null, status: 'waitingForSignIn' })]);
+        await user.click(close);
 
-        expect(await screen.findByRole('status')).toHaveTextContent('Waiting to go to GitHub.');
+        expect(await screen.findByRole('list', { name: 'Recent changes to GitHub' })).toHaveTextContent('Close issue');
         expect(screen.getByRole('alert')).toHaveTextContent('Sign in again to act on GitHub');
         expect(screen.getByText('Open', { selector: 'span' })).toBeInTheDocument();
+    });
+
+    it('a failed change shows why and sends it again', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getPanelWrites).mockResolvedValue([write({ kind: 'Close', value: null, status: 'failed', code: 'githubForbidden' })]);
+        vi.mocked(setIssueState).mockResolvedValue({ status: 'done', issue: issue({ state: 'Closed' }) });
+        render(<Harness />);
+
+        const changes = await screen.findByRole('list', { name: 'Recent changes to GitHub' });
+        expect(changes).toHaveTextContent('Close issue');
+        expect(changes).toHaveTextContent('GitHub does not allow this for your account.');
+        vi.mocked(getPanelWrites).mockResolvedValue([]);
+        await user.click(within(changes).getByRole('button', { name: 'Try again' }));
+
+        expect(setIssueState).toHaveBeenCalledWith(11, 'Closed');
+        expect(await screen.findByRole('button', { name: 'Reopen issue' })).toBeInTheDocument();
+        await waitFor(() => expect(screen.queryByRole('list', { name: 'Recent changes to GitHub' })).toBeNull());
+    });
+
+    it('a comment that may have posted goes back in the reply box instead of out again', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getPanelWrites).mockResolvedValue([write({ status: 'failed', code: 'commentMayHavePosted', value: 'Fixed in 3.2.1.' })]);
+        render(<Harness />);
+
+        const changes = await screen.findByRole('list', { name: 'Recent changes to GitHub' });
+        expect(changes).toHaveTextContent('The comment may have posted, so check GitHub. The same text can go again in 10 minutes. An edited comment goes now.');
+        expect(within(changes).queryByRole('button', { name: 'Try again' })).toBeNull();
+        await user.click(within(changes).getByRole('button', { name: 'Put back in the reply box' }));
+
+        expect(screen.getByRole('textbox', { name: 'Reply on GitHub' })).toHaveValue('Fixed in 3.2.1.');
+        expect(postComment).not.toHaveBeenCalled();
+    });
+
+    it('the label editor shows a label still on the way and saves only what the owner toggled', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getPanelWrites).mockResolvedValue([write({ kind: 'AddLabel', value: 'customer', status: 'waitingForSignIn' })]);
+        vi.mocked(changeIssueLabels).mockResolvedValue({ status: 'queued' });
+        render(<Harness />);
+        await screen.findByRole('list', { name: 'Recent changes to GitHub' });
+
+        await user.click(screen.getByRole('button', { name: 'Edit labels' }));
+        expect(await screen.findByRole('checkbox', { name: 'customer' })).toBeChecked();
+        await user.click(screen.getByRole('checkbox', { name: 'bug' }));
+        await user.click(screen.getByRole('button', { name: 'Save labels' }));
+
+        expect(changeIssueLabels).toHaveBeenCalledWith(11, [], ['bug']);
+    });
+
+    it('a failed label change goes again as that one change', async () => {
+        const user = userEvent.setup();
+        vi.mocked(getPanelWrites).mockResolvedValue([write({ kind: 'RemoveLabel', value: 'bug', status: 'failed', code: 'githubUnavailable' })]);
+        vi.mocked(changeIssueLabels).mockResolvedValue({ status: 'queued' });
+        render(<Harness />);
+
+        const changes = await screen.findByRole('list', { name: 'Recent changes to GitHub' });
+        await user.click(within(changes).getByRole('button', { name: 'Try again' }));
+
+        expect(changeIssueLabels).toHaveBeenCalledWith(11, [], ['bug']);
+    });
+
+    it('while a change is on the way the panel looks again only while the tab shows', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const hidden = vi.spyOn(Document.prototype, 'visibilityState', 'get');
+        try {
+            vi.mocked(getPanelWrites).mockResolvedValue([write({})]);
+            render(<Harness />);
+            await screen.findByRole('list', { name: 'Recent changes to GitHub' });
+            const looks = () => vi.mocked(getPanelWrites).mock.calls.length;
+
+            hidden.mockReturnValue('hidden');
+            const before = looks();
+            await vi.advanceTimersByTimeAsync(WRITES_POLL_MS * 3);
+            expect(looks()).toBe(before);
+
+            hidden.mockReturnValue('visible');
+            await vi.advanceTimersByTimeAsync(WRITES_POLL_MS);
+            expect(looks()).toBe(before + 1);
+
+            // After a minute it looks less often.
+            await vi.advanceTimersByTimeAsync(60000 + WRITES_SLOW_POLL_MS);
+            const slow = looks();
+            await vi.advanceTimersByTimeAsync(WRITES_SLOW_POLL_MS);
+            expect(looks() - slow).toBe(1);
+        } finally {
+            hidden.mockRestore();
+            vi.useRealTimers();
+        }
     });
 
     it('edits labels', async () => {
