@@ -478,7 +478,10 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
             Kind = kind, IssueId = issue.Id, Value = value, Status = status, Code = code, Origin = origin, CreatedAt = now, NotBefore = now,
             FinishedAt = status is OwnerWriteStatus.Queued or OwnerWriteStatus.Waiting ? null : now,
         };
+        var longAgo = Row(OwnerWriteKind.Reopen, null, OwnerWriteStatus.Done);
+        longAgo.FinishedAt = now - IssueActionEndpoints.DoneShown - TimeSpan.FromMinutes(1);
         await _seed.SaveAsync(db => db.OwnerWrites.AddRange(
+            longAgo,
             Row(OwnerWriteKind.Comment, "Sent again later", OwnerWriteStatus.Failed, GitHubErrors.Forbidden),
             Row(OwnerWriteKind.Comment, "Maybe posted", OwnerWriteStatus.Failed, GitHubErrors.Unavailable),
             Row(OwnerWriteKind.Close, null, OwnerWriteStatus.Done),
@@ -490,8 +493,9 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
 
         var writes = await ReadAsync<PanelWriteDto[]>(response);
         Assert.Equal(
-            [("Maybe posted", "failed", "commentMayHavePosted"), ("bug", "waitingForSignIn", null), ("Sent again later", "queued", null)],
-            writes.Select(w => (w.Value, w.Status, w.Code)));
+            [(OwnerWriteKind.Comment, "failed", "commentMayHavePosted"), (OwnerWriteKind.Close, "done", null), (OwnerWriteKind.AddLabel, "waitingForSignIn", null),
+                (OwnerWriteKind.Comment, "queued", null)],
+            writes.Select(w => (w.Kind, w.Status, w.Code)));
     }
 
     [Fact]

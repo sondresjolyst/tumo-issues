@@ -29,8 +29,8 @@ public sealed record QueuedDto(string Status);
 public sealed record SentDto(string Status, IssueDetailDto? Issue);
 
 /// <summary>
-/// A panel change for the issue that has not reached GitHub, or failed. <see cref="Status"/> is queued,
-/// waitingForSignIn or failed, and <see cref="Code"/> says why one failed.
+/// A panel change for the issue that has not reached GitHub, failed, or reached it a moment ago. <see cref="Status"/>
+/// is queued, waitingForSignIn, failed or done, and <see cref="Code"/> says why one failed.
 /// </summary>
 public sealed record PanelWriteDto(long Id, OwnerWriteKind Kind, string? Value, string Status, string? Code, DateTimeOffset CreatedAt);
 
@@ -96,6 +96,12 @@ public sealed class IssueActionEndpoints : IEndpoint
 
     /// <summary>How long a failed panel change stays listed, unless the owner sends the same change again.</summary>
     public static readonly TimeSpan FailedShown = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// How long a panel change that reached GitHub stays listed, so a page that opens after it went out, such as after
+    /// a sign-in, still sees it land.
+    /// </summary>
+    public static readonly TimeSpan DoneShown = TimeSpan.FromMinutes(10);
 
     public void Map(IEndpointRouteBuilder app)
     {
@@ -303,14 +309,18 @@ public sealed class IssueActionEndpoints : IEndpoint
 
     /// <summary>
     /// The panel's changes for the issue that are still on the way to GitHub, and the ones that failed within
-    /// <see cref="FailedShown"/> and were not sent again, oldest first.
+    /// <see cref="FailedShown"/> and were not sent again, and the ones that reached GitHub within <see cref="DoneShown"/>,
+    /// oldest first.
     /// </summary>
     private static async Task<IResult> WritesAsync(long id, AppDbContext db, TimeProvider time, CancellationToken ct)
     {
-        var since = time.GetUtcNow() - FailedShown;
+        var now = time.GetUtcNow();
+        var since = now - FailedShown;
+        var doneSince = now - DoneShown;
         var panel = db.OwnerWrites.Where(w => w.Origin == OwnerWriteOrigin.Panel && w.IssueId == id);
         var rows = await panel
             .Where(w => w.Status == OwnerWriteStatus.Queued || w.Status == OwnerWriteStatus.Waiting || w.Status == OwnerWriteStatus.Running
+                || ((w.Status == OwnerWriteStatus.Done || w.Status == OwnerWriteStatus.Unchanged) && w.FinishedAt >= doneSince)
                 || ((w.Status == OwnerWriteStatus.Failed || w.Status == OwnerWriteStatus.NotAttempted) && w.FinishedAt >= since
                     && !panel.Any(later => later.Id > w.Id && later.Kind == w.Kind && later.Value == w.Value)))
             .OrderBy(w => w.Id)
@@ -324,6 +334,7 @@ public sealed class IssueActionEndpoints : IEndpoint
             {
                 OwnerWriteStatus.Waiting => WaitingForSignIn,
                 OwnerWriteStatus.Failed or OwnerWriteStatus.NotAttempted => Failed,
+                OwnerWriteStatus.Done or OwnerWriteStatus.Unchanged => Done,
                 _ => Queued,
             },
             w.Status is OwnerWriteStatus.Failed or OwnerWriteStatus.NotAttempted ? PanelCode(w.Kind, w.Code) : null,
