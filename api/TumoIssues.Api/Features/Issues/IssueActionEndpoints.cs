@@ -217,7 +217,10 @@ public sealed partial class IssueActionEndpoints : IEndpoint
             e => e.Trigger == RuleTrigger.LabelAdded && request.Labels.Any(l => string.Equals(l.Trim(), e.Label?.Trim(), StringComparison.OrdinalIgnoreCase)), ct);
     }
 
-    /// <summary>Removes, then adds, each named label on GitHub, and stores the labels GitHub answers last.</summary>
+    /// <summary>
+    /// Removes, then adds, each named label on GitHub, and stores the labels GitHub answers last. When GitHub refuses
+    /// one, the labels it answered for the changes before it are stored before the refusal is answered.
+    /// </summary>
     private static async Task<IResult> LabelChangesAsync(
         long id, LabelChangesRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
         RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, ILogger<IssueActionEndpoints> logger, CancellationToken ct)
@@ -225,6 +228,7 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         if (await FindTargetAsync(db, id, ct) is not { } target)
             return Results.NotFound();
         IReadOnlyList<GhLabel>? labels = null;
+        IResult? refused = null;
         try
         {
             foreach (var label in request.Remove)
@@ -234,7 +238,9 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         }
         catch (Exception ex) when (GitHubErrors.ToResult(ex) is { } result)
         {
-            return result;
+            if (labels is null)
+                return result;
+            refused = result;
         }
         try
         {
@@ -243,11 +249,13 @@ public sealed partial class IssueActionEndpoints : IEndpoint
                 await StoreAsync(db, events, rules, ownerWrites, () => writer.ReplaceLabelsAsync(id, labels, ct),
                     e => e.Trigger == RuleTrigger.LabelAdded && request.Add.Any(l => string.Equals(l.Trim(), e.Label?.Trim(), StringComparison.OrdinalIgnoreCase)), ct);
             }
+            if (refused is not null)
+                return refused;
             return await IssueEndpoints.LoadDetailAsync(db, id, ct) is { } detail ? Results.Ok(detail) : Results.NotFound();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return await AfterLocalFailureAsync(ex, id, db, logger, detail => Results.Ok(detail), ct);
+            return refused ?? await AfterLocalFailureAsync(ex, id, db, logger, detail => Results.Ok(detail), ct);
         }
     }
 
