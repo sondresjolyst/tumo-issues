@@ -44,6 +44,7 @@ vi.mock('@/services/issues', () => ({
     postComment: vi.fn(),
     setIssueState: vi.fn(),
     setIssueLabels: vi.fn(),
+    changeIssueLabels: vi.fn(),
 }));
 
 // Inbox holds 11 and 12, Next holds 21, Done holds closed 41.

@@ -411,20 +411,42 @@ public sealed class RuleEngineTests(ApiFactory factory) : IClassFixture<ApiFacto
     /// adds the same label, and its webhook comes while the agent's write runs or after it failed the same way.
     /// </summary>
     [Theory]
-    [InlineData(OwnerWriteStatus.Running)]
-    [InlineData(OwnerWriteStatus.Failed)]
-    public async Task Agent_label_webhook_is_no_echo_of_a_failed_rule_write(OwnerWriteStatus agentStatus)
+    [InlineData(OwnerWriteOrigin.Agent, OwnerWriteStatus.Running)]
+    [InlineData(OwnerWriteOrigin.Agent, OwnerWriteStatus.Failed)]
+    [InlineData(OwnerWriteOrigin.Panel, OwnerWriteStatus.Running)]
+    [InlineData(OwnerWriteOrigin.Panel, OwnerWriteStatus.Failed)]
+    public async Task Agent_or_panel_label_webhook_is_no_echo_of_a_failed_rule_write(OwnerWriteOrigin origin, OwnerWriteStatus status)
     {
         var rule = await AddRuleAsync(RuleTrigger.LabelAdded, null, "customer", MarkTriaged);
         await IssueEventAsync("opened", p => p["issue"]!["labels"] = Labels());
         await AddLabelWriteAsync(OwnerWriteOrigin.Rule, OwnerWriteStatus.Failed, true, DateTimeOffset.UtcNow.AddMinutes(-2));
-        await AddLabelWriteAsync(OwnerWriteOrigin.Agent, agentStatus, true, agentStatus == OwnerWriteStatus.Failed ? DateTimeOffset.UtcNow : null);
+        await AddLabelWriteAsync(origin, status, true, status == OwnerWriteStatus.Failed ? DateTimeOffset.UtcNow : null);
 
         await LabelEventAsync("labeled", "2026-12-20T09:11:00Z", "customer");
 
         Assert.Equal([rule.Id], (await RunsAsync()).Select(r => r.RuleId));
         Assert.True(await EchoPendingAsync(OwnerWriteOrigin.Rule));
-        Assert.False(await EchoPendingAsync(OwnerWriteOrigin.Agent));
+        Assert.False(await EchoPendingAsync(origin));
+    }
+
+    [Fact]
+    public async Task Queued_panel_label_is_sent_as_the_owner_fires_rules_once_and_its_webhook_changes_nothing()
+    {
+        var rule = await AddRuleAsync(RuleTrigger.LabelAdded, null, "customer", MarkTriaged);
+        await IssueEventAsync("opened", p => p["issue"]!["labels"] = Labels());
+        await AddLabelWriteAsync(OwnerWriteOrigin.Panel, OwnerWriteStatus.Queued, false, null);
+        // The sign-in stores the owner's GitHub token for the runner.
+        using var signedIn = await factory.SignedInClientAsync();
+        factory.GitHub.Map(HttpMethod.Post, "/repos/owner/garge-app/issues/42/labels", _ => FakeGitHub.Json(new[] { new GhLabel("customer", "ededed") }));
+
+        await factory.DrainAsync();
+        await LabelEventAsync("labeled", "2026-12-20T09:11:00Z", "customer");
+
+        var sent = Assert.Single(factory.GitHub.Requests, r => r.Method == HttpMethod.Post && r.Path == "/repos/owner/garge-app/issues/42/labels");
+        Assert.Equal("Bearer gho_fake_access", sent.Authorization);
+        var write = await QueryAsync(db => db.OwnerWrites.SingleAsync(w => w.Origin == OwnerWriteOrigin.Panel, Ct));
+        Assert.Equal((OwnerWriteStatus.Done, false), (write.Status, write.EchoPending));
+        Assert.Equal([rule.Id], (await RunsAsync()).Select(r => r.RuleId));
     }
 
     [Fact]

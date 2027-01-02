@@ -9,8 +9,16 @@ import { readDraft, readNoteDraft, writeDraft, writeNoteDraft } from '@/lib/draf
 import type { PanelLeave } from '@/lib/panelLeave';
 import { ageAgo } from '@/lib/time';
 import { getColumns } from '@/services/board';
-import { getIssue, postComment, savePlan, setIssueLabels, setIssueState } from '@/services/issues';
-import { PRIORITIES, type BoardColumn, type IssueDetail, type Plan, type PlanRequest, type Priority } from '@/services/types';
+import { changeIssueLabels, getIssue, postComment, savePlan, setIssueState } from '@/services/issues';
+import {
+    PRIORITIES,
+    type BoardColumn,
+    type IssueAction,
+    type IssueDetail,
+    type Plan,
+    type PlanRequest,
+    type Priority,
+} from '@/services/types';
 import { LabelEditor } from './LabelEditor';
 import { LinkedPullRequests } from './LinkedPullRequests';
 import { SavedReplyPicker } from './SavedReplyPicker';
@@ -44,6 +52,10 @@ const planOf = (plan: Plan | null): PanelPlan => ({
     note: plan?.note ?? null,
 });
 
+const WAITING = 'Waiting to go to GitHub. It goes out by itself.';
+const WAITING_FOR_SIGN_IN = 'Waiting to go to GitHub.';
+const ALREADY_POSTED = 'You posted this comment a moment ago.';
+
 const selectClass = 'rounded-lg border border-gray-300 bg-white px-2.5 py-2 text-sm text-gray-900 disabled:bg-gray-100';
 const badgeClass = 'rounded-full bg-gray-100 px-2 text-xs text-gray-700';
 
@@ -64,6 +76,7 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     const [replyError, setReplyError] = useState<string | undefined>();
     const [pending, setPending] = useState<Pending>(null);
     const [actionError, setActionError] = useState<string | null>(null);
+    const [notice, setNotice] = useState<string | null>(null);
     const noteHelpId = useId();
     const signInId = useId();
     const replyRef = useRef<HTMLDivElement>(null);
@@ -272,19 +285,57 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         else setActionError(actionErrorText(err, fallback));
     };
 
+    const startAction = () => {
+        setActionError(null);
+        setNotice(null);
+    };
+
+    /**
+     * Shows how a change ended. Returns true when it reached GitHub. A change that waits goes out later by itself, so
+     * the panel keeps what it shows and says so.
+     */
+    const answered = (answer: IssueAction): boolean => {
+        switch (answer.status) {
+            case 'done':
+                showDetail(answer.issue);
+                return true;
+            case 'alreadyPosted':
+                showDetail(answer.issue);
+                setNotice(ALREADY_POSTED);
+                return true;
+            case 'posted':
+                setDetail((d) => (d ? { ...d, comments: [...d.comments, answer.comment] } : d));
+                return true;
+            case 'sent':
+                // The change went out, but the stored issue does not show it yet.
+                getIssue(issueId).then(showDetail, () => {});
+                return true;
+            case 'waitingForSignIn':
+                onGitHubSignInNeeded();
+                setNotice(WAITING_FOR_SIGN_IN);
+                return false;
+            case 'queued':
+                setNotice(WAITING);
+                return false;
+        }
+    };
+
+    const clearReply = () => {
+        setReply('');
+        replyText.current = '';
+        writeDraft(issueId, '');
+    };
+
     const comment = async () => {
         if (!reply.trim()) {
             setReplyError('Write a comment first.');
             return;
         }
         setPending('comment');
-        setActionError(null);
+        startAction();
         try {
-            const posted = await postComment(issueId, reply);
-            setDetail((d) => (d ? { ...d, comments: [...d.comments, posted] } : d));
-            setReply('');
-            replyText.current = '';
-            writeDraft(issueId, '');
+            // A comment that waits keeps its draft until it reaches GitHub. Sending it again posts it once.
+            if (answered(await postComment(issueId, reply))) clearReply();
         } catch (err) {
             failed(err, 'Could not post the comment.');
         } finally {
@@ -305,10 +356,9 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
     const toggleState = async () => {
         if (!detail) return;
         setPending('state');
-        setActionError(null);
+        startAction();
         try {
-            showDetail(await setIssueState(issueId, detail.state === 'Open' ? 'Closed' : 'Open'));
-            onChanged?.();
+            if (answered(await setIssueState(issueId, detail.state === 'Open' ? 'Closed' : 'Open'))) onChanged?.();
         } catch (err) {
             failed(err, 'Could not change the issue.');
         } finally {
@@ -316,11 +366,16 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
         }
     };
 
+    /** Sends only the labels the owner turned on or off. */
     const saveLabels = async (labels: string[]) => {
-        setActionError(null);
+        const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+        const shown = (detail?.labels ?? []).map((l) => l.name);
+        const add = labels.filter((l) => !shown.some((s) => same(s, l)));
+        const remove = shown.filter((s) => !labels.some((l) => same(l, s)));
+        if (add.length === 0 && remove.length === 0) return true;
+        startAction();
         try {
-            showDetail(await setIssueLabels(issueId, labels));
-            onChanged?.();
+            if (answered(await changeIssueLabels(issueId, add, remove))) onChanged?.();
             return true;
         } catch (err) {
             failed(err, 'Could not save the labels.');
@@ -493,6 +548,11 @@ export function IssuePanel({ issueId, signInHref, githubSignInNeeded, onGitHubSi
                             </Alert>
                         )}
                         {actionError && <Alert variant="error">{actionError}</Alert>}
+                        {notice && (
+                            <Alert variant="info" role="status">
+                                {notice}
+                            </Alert>
+                        )}
                         <TextArea
                             label="Reply on GitHub"
                             rows={4}

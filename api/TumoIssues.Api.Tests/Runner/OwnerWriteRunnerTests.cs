@@ -132,6 +132,26 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         Assert.Equal([["bug", "customer"], ["customer"]], labels);
     }
 
+    [Theory]
+    [InlineData(OwnerWriteOrigin.Agent)]
+    [InlineData(OwnerWriteOrigin.Panel)]
+    public async Task Missing_token_tells_the_waiters_of_the_writes_it_parks(OwnerWriteOrigin origin)
+    {
+        var issue = SeedIssue(1);
+        await SeedAsync(issue);
+        await RemoveGitHubTokensAsync();
+        var first = Write(OwnerWriteKind.AddLabel, issue.Id, "a");
+        var parked = Write(OwnerWriteKind.AddLabel, issue.Id, "b");
+        first.Origin = parked.Origin = origin;
+        await QueueAsync(first, parked);
+        var told = factory.Services.GetRequiredService<OwnerWriteWaiter>().WaitAsync(parked.Id, TimeSpan.FromMinutes(1), Ct);
+
+        await factory.DrainAsync();
+
+        Assert.True(told.IsCompleted, "The waiter of the parked write was not told.");
+        Assert.Equal(OwnerWriteStatus.Waiting, await told);
+    }
+
     [Fact]
     public async Task Missing_token_parks_rule_writes_until_sign_in()
     {
@@ -377,7 +397,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
         var drain = Task.Run(() => factory.DrainAsync(), Ct);
         Assert.True(await sending.WaitAsync(TimeSpan.FromSeconds(30), Ct));
         Assert.Equal(1, await _seed.WithDbAsync(db => db.Database
-            .SqlQuery<int>($"SELECT count(pg_terminate_backend(pid))::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {SenderLock.Key}")
+            .SqlQuery<int>($"SELECT count(pg_terminate_backend(pid))::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {SenderLock.Key} AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")
             .SingleAsync(Ct)));
         release.Set();
         await drain.WaitAsync(TimeSpan.FromSeconds(30), Ct);
@@ -505,7 +525,7 @@ public sealed class OwnerWriteRunnerTests(ApiFactory factory) : IClassFixture<Ap
     }
 
     private Task<int> SenderLockWaitersAsync() => _seed.WithDbAsync(db => db.Database
-        .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {SenderLock.Key}")
+        .SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = {SenderLock.Key} AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")
         .SingleAsync(Ct));
 
     private static async Task WaitUntilAsync(Func<Task<bool>> done)

@@ -21,6 +21,7 @@ vi.mock('@/services/issues', () => ({
     postComment: vi.fn(),
     setIssueState: vi.fn(),
     setIssueLabels: vi.fn(),
+    changeIssueLabels: vi.fn(),
 }));
 
 const HIDE_BOTS_KEY = 'tumo-issues.hideBots';

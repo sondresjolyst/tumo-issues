@@ -31,6 +31,7 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
 
     private static readonly string[] BugLabels = ["bug"];
     private static readonly string[] QuestionNames = ["question"];
+    private static readonly string[] WontfixNames = ["wontfix"];
     private static readonly GhLabel[] QuestionLabel = [new("question", "ededed")];
 
     private readonly ReadSeed _seed = new(factory);
@@ -153,6 +154,50 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
         Assert.Equal(["question"], sent.GetProperty("labels").EnumerateArray().Select(e => e.GetString()));
         var stored = await _seed.WithDbAsync(db => db.Issues.SingleAsync(i => i.Id == issue.Id, Ct));
         Assert.Equal(["question"], stored.Labels.Select(l => l.Name));
+    }
+
+    [Fact]
+    public async Task Label_changes_add_and_remove_only_the_named_labels()
+    {
+        var issue = SeedIssue(i => i.Labels = [new IssueLabel { Name = "bug", Color = "d73a4a" }, new IssueLabel { Name = "wontfix", Color = "ffffff" }]);
+        await SeedAsync(issue);
+        factory.GitHub.Issues[Repo.FullName] = [GitHubIssue(issue, "open", null, T0, "bug", "wontfix")];
+
+        var response = await SendAsync(HttpMethod.Post, $"/api/issues/{issue.Id}/labels/changes", new { add = QuestionNames, remove = WontfixNames });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(["bug", "question"], (await ReadAsync<IssueDetailDto>(response)).Labels.Select(l => l.Name));
+        Assert.Equal(
+            [(HttpMethod.Delete, $"{IssuePath}/labels/wontfix"), (HttpMethod.Post, $"{IssuePath}/labels")],
+            factory.GitHub.Requests.Where(r => r.Path.StartsWith($"{IssuePath}/labels", StringComparison.Ordinal)).Select(r => (r.Method, r.Path)));
+    }
+
+    [Fact]
+    public async Task Label_changes_store_what_went_through_before_github_refused_one()
+    {
+        var issue = SeedIssue(i => i.Labels = [new IssueLabel { Name = "bug", Color = "d73a4a" }, new IssueLabel { Name = "wontfix", Color = "ffffff" }]);
+        await SeedAsync(issue);
+        factory.GitHub.Issues[Repo.FullName] = [GitHubIssue(issue, "open", null, T0, "bug", "wontfix")];
+        factory.GitHub.Map(HttpMethod.Post, $"{IssuePath}/labels", _ => FakeGitHub.Json(new { message = "no" }, HttpStatusCode.UnprocessableEntity));
+
+        var response = await SendAsync(HttpMethod.Post, $"/api/issues/{issue.Id}/labels/changes", new { add = QuestionNames, remove = WontfixNames });
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Equal("githubRejected", await CodeOfAsync(response));
+        var stored = await _seed.WithDbAsync(db => db.Issues.SingleAsync(i => i.Id == issue.Id, Ct));
+        Assert.Equal(["bug"], stored.Labels.Select(l => l.Name));
+    }
+
+    [Fact]
+    public async Task Label_changes_refuse_an_empty_change()
+    {
+        var issue = SeedIssue();
+        await SeedAsync(issue);
+
+        var response = await SendAsync(HttpMethod.Post, $"/api/issues/{issue.Id}/labels/changes", new { add = Array.Empty<string>(), remove = Array.Empty<string>() });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.False(CalledRepoRoutes());
     }
 
     [Fact]
