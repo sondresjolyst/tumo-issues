@@ -90,10 +90,17 @@ public sealed class PullRequestLinksTests(PostgresFixture postgres) : IAsyncLife
         Assert.Empty(await LinksAsync());
     }
 
-    [Fact]
-    public async Task Rebuild_leaves_a_pull_request_that_newer_rules_stamp_meanwhile()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rebuild_leaves_a_pull_request_that_newer_rules_stamp_meanwhile(bool builtFromAnEarlierBody)
     {
-        await StorePullAsync(101, linksVersion: PullRequestLinks.RulesVersion - 1);
+        await StorePullAsync(101, linksVersion: builtFromAnEarlierBody ? PullRequestLinks.RulesVersion : PullRequestLinks.RulesVersion - 1);
+        if (builtFromAnEarlierBody)
+        {
+            await using var older = NewContext();
+            await older.Issues.Where(i => i.Id == 101).ExecuteUpdateAsync(s => s.SetProperty(i => i.LinksBuiltAt, Now.AddHours(-1)), Ct);
+        }
         await using var newer = NewContext();
         var rebuilderName = $"rebuild-{Guid.NewGuid():N}";
         await using var rebuilder = NewContext(rebuilderName);
@@ -105,7 +112,7 @@ public sealed class PullRequestLinksTests(PostgresFixture postgres) : IAsyncLife
         newer.PullRequestLinks.Add(new PullRequestLink { RepositoryId = RepositoryId, PullRequestNumber = 101, IssueNumber = 50 });
         await newer.SaveChangesAsync(Ct);
 
-        var rebuild = PullRequestLinks.RebuildAsync(rebuilder, Ct);
+        var rebuild = PullRequestLinks.RebuildAsync(rebuilder, Ct, events: builtFromAnEarlierBody ? new RuleEvents() : null);
         try
         {
             var deadline = DateTime.UtcNow.AddSeconds(10);

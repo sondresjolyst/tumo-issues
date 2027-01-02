@@ -88,15 +88,20 @@ public sealed partial class CatchUpSync(
     }
 
     /// <summary>
-    /// An older release that still serves during a deploy stamps the pull requests it writes with its older rules,
-    /// after this release rebuilt them at start. A failure waits for the next run, so the sync still goes on.
+    /// An older release that still serves during a deploy stamps the pull requests it writes with its older rules
+    /// after this release rebuilt them at start, or stores a new body next to links this release built. Their links
+    /// are built again here, and the events that release left out fire. A failure waits for the next run, so the sync
+    /// still goes on.
     /// </summary>
     private async Task RebuildLinksAsync(CancellationToken ct)
     {
         try
         {
             await using var scope = scopes.CreateAsyncScope();
-            await PullRequestLinks.RebuildAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>(), ct);
+            var services = scope.ServiceProvider;
+            if (await PullRequestLinks.RebuildAsync(
+                    services.GetRequiredService<AppDbContext>(), ct, events: services.GetRequiredService<RuleEvents>(), rules: services.GetRequiredService<RuleEngine>()))
+                ownerWrites.Wake();
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {

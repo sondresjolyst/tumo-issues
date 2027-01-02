@@ -36,4 +36,10 @@ public sealed class Issue
 
     /// <summary>The <see cref="Features.Rules.PullRequestLinks.RulesVersion"/> a pull request's stored links were built with.</summary>
     public int LinksVersion { get; set; }
+
+    /// <summary>
+    /// The <see cref="UpdatedAt"/> of the pull request body its stored links were built from. It differs from
+    /// <see cref="UpdatedAt"/> when an older release stored a newer body next to links that newer rules built.
+    /// </summary>
+    public DateTimeOffset? LinksBuiltAt { get; set; }
 }
