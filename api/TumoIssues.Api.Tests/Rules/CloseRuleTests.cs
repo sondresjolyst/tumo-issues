@@ -412,7 +412,7 @@ public sealed class CloseRuleTests(ApiFactory factory) : IClassFixture<ApiFactor
 
         // The close breaks before any request leaves, so it is tried again after the usual wait.
         await using (var broken = factory.WithWebHostBuilder(b => b.ConfigureServices(s => s.AddScoped<IGitHubUserTokens, BrokenTokens>())))
-            await Assert.ThrowsAnyAsync<Exception>(() => broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct));
+            await broken.Services.GetRequiredService<OwnerWriteRunner>().DrainAsync(Ct);
         Assert.Equal(0, await factory.DrainAsync());
         Assert.Empty(RepoWrites());
         Assert.Equal([OwnerWriteStatus.Queued, OwnerWriteStatus.Queued], (await WritesAsync()).Select(w => w.Status));

@@ -457,6 +457,10 @@ public sealed class IssueActionTests(ApiFactory factory) : IClassFixture<ApiFact
         var issue = SeedIssue(i => i.Labels = [new IssueLabel { Name = "bug", Color = "d73a4a" }, new IssueLabel { Name = "wontfix", Color = "ffffff" }]);
         await SeedAsync(issue);
         factory.GitHub.Issues[Repo.FullName] = [GitHubIssue(issue, "open", null, T0, "bug", "wontfix")];
+        // Signed in first, since a sign-in puts waiting writes back in the queue.
+        using (await factory.SignedInClientAsync())
+        {
+        }
         // An add of customer is still on the way, and the stored labels do not show it yet.
         await _seed.SaveAsync(db => db.OwnerWrites.Add(new OwnerWrite
         {
