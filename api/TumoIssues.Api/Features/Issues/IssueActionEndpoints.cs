@@ -19,6 +19,9 @@ public sealed record StateRequest(IssueState State);
 
 public sealed record LabelsRequest(string[] Labels);
 
+/// <summary>The labels the owner added and removed in the panel. Labels it left alone stay as they are on GitHub.</summary>
+public sealed record LabelChangesRequest(string[] Add, string[] Remove);
+
 public sealed class PlanRequestValidator : AbstractValidator<PlanRequest>
 {
     public const int MaxNote = 4000;
@@ -56,6 +59,19 @@ public sealed class LabelsRequestValidator : AbstractValidator<LabelsRequest>
     }
 }
 
+public sealed class LabelChangesRequestValidator : AbstractValidator<LabelChangesRequest>
+{
+    public LabelChangesRequestValidator()
+    {
+        RuleFor(r => r.Add).NotNull();
+        RuleFor(r => r.Remove).NotNull();
+        RuleFor(r => r).Must(r => r.Add is null || r.Remove is null || r.Add.Length + r.Remove.Length is > 0 and <= LabelsRequestValidator.MaxLabels)
+            .WithMessage($"Change from 1 to {LabelsRequestValidator.MaxLabels} labels.");
+        RuleForEach(r => r.Add).NotEmpty().MaximumLength(LabelsRequestValidator.MaxLabelLength);
+        RuleForEach(r => r.Remove).NotEmpty().MaximumLength(LabelsRequestValidator.MaxLabelLength);
+    }
+}
+
 /// <summary>
 /// What the owner does to an issue. Comments, state and labels go to GitHub as the owner, and GitHub's answer is
 /// stored right away so the page shows it before the webhook arrives, together with the rules it fires. The plan
@@ -69,6 +85,7 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         app.MapPost("/api/issues/{id:long}/comments", CommentAsync).WithValidation<CommentRequest>();
         app.MapPost("/api/issues/{id:long}/state", StateAsync).WithValidation<StateRequest>();
         app.MapPut("/api/issues/{id:long}/labels", LabelsAsync).WithValidation<LabelsRequest>();
+        app.MapPost("/api/issues/{id:long}/labels/changes", LabelChangesAsync).WithValidation<LabelChangesRequest>();
     }
 
     /// <summary>The issue's repository and number, null for a pull request, a deleted issue or one in a removed repository.</summary>
@@ -198,6 +215,40 @@ public sealed partial class IssueActionEndpoints : IEndpoint
         }
         return await StoreAndReadAsync(issue, target, id, db, writer, events, rules, ownerWrites, logger,
             e => e.Trigger == RuleTrigger.LabelAdded && request.Labels.Any(l => string.Equals(l.Trim(), e.Label?.Trim(), StringComparison.OrdinalIgnoreCase)), ct);
+    }
+
+    /// <summary>Removes, then adds, each named label on GitHub, and stores the labels GitHub answers last.</summary>
+    private static async Task<IResult> LabelChangesAsync(
+        long id, LabelChangesRequest request, AppDbContext db, IGitHubUserClient github, IssueWriter writer,
+        RuleEvents events, RuleEngine rules, IOwnerWriteSignal ownerWrites, ILogger<IssueActionEndpoints> logger, CancellationToken ct)
+    {
+        if (await FindTargetAsync(db, id, ct) is not { } target)
+            return Results.NotFound();
+        IReadOnlyList<GhLabel>? labels = null;
+        try
+        {
+            foreach (var label in request.Remove)
+                labels = await github.RemoveLabelAsync(target.FullName, target.Number, label.Trim(), ct) ?? labels;
+            foreach (var label in request.Add)
+                labels = await github.AddLabelAsync(target.FullName, target.Number, label.Trim(), ct);
+        }
+        catch (Exception ex) when (GitHubErrors.ToResult(ex) is { } result)
+        {
+            return result;
+        }
+        try
+        {
+            if (labels is not null)
+            {
+                await StoreAsync(db, events, rules, ownerWrites, () => writer.ReplaceLabelsAsync(id, labels, ct),
+                    e => e.Trigger == RuleTrigger.LabelAdded && request.Add.Any(l => string.Equals(l.Trim(), e.Label?.Trim(), StringComparison.OrdinalIgnoreCase)), ct);
+            }
+            return await IssueEndpoints.LoadDetailAsync(db, id, ct) is { } detail ? Results.Ok(detail) : Results.NotFound();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return await AfterLocalFailureAsync(ex, id, db, logger, detail => Results.Ok(detail), ct);
+        }
     }
 
     private static async Task<IResult> StoreAndReadAsync(
